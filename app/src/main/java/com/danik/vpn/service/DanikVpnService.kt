@@ -14,12 +14,14 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.danik.vpn.app
 import com.danik.vpn.core.AppsMode
+import com.danik.vpn.core.ExitPoint
 import com.danik.vpn.core.Failure
 import com.danik.vpn.core.Phase
 import com.danik.vpn.core.Server
 import com.danik.vpn.core.Status
 import com.danik.vpn.core.TunnelOptions
 import com.danik.vpn.core.Vpn
+import com.danik.vpn.core.checkInternet
 import com.danik.vpn.core.planTunnel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -106,12 +108,19 @@ class DanikVpnService : VpnService() {
         }
         val asked = intent?.getStringExtra(SERVER)
         val server = app.servers.find { it.id == asked } ?: app.selectedServer
-        ServiceCompat.startForeground(
-            this,
-            Notifications.STATUS_ID,
-            Notifications.status(this, Status(Phase.Connecting, server?.id)),
-            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED else 0,
-        )
+        try {
+            ServiceCompat.startForeground(
+                this,
+                Notifications.STATUS_ID,
+                Notifications.status(this, Status(Phase.Connecting, server?.id)),
+                if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED else 0,
+            )
+        } catch (e: RuntimeException) {
+            // Система подняла нас сама, а согласие на VPN уже отдано другому приложению
+            Log.e(TAG, "Нельзя работать в фоне", e)
+            restart { finish(Failure.System) }
+            return START_NOT_STICKY
+        }
         restart {
             if (server == null) finish(Failure.System) else keepConnected(server)
         }
@@ -172,13 +181,16 @@ class DanikVpnService : VpnService() {
             show(Status(Phase.Connecting, server.id, silent = silent.toSet()))
             waitForNetwork()
             raise(server)
-            if (waitForHandshake()) {
-                waitForRoute()
+            val answered = waitForHandshake()
+            val exit = if (answered) passTraffic() else null
+            // Если перейти некуда, остаёмся на выбранном сервере: связь с ним есть, а о проблеме скажет экран
+            if (exit != null || answered && queue.size == 1) {
                 show(
                     Status(
                         phase = Phase.On,
                         server = server.id,
                         since = System.currentTimeMillis(),
+                        exit = exit,
                         switchedFrom = chosen.id.takeIf { it != server.id },
                         silent = silent.toSet(),
                     ),
@@ -216,9 +228,15 @@ class DanikVpnService : VpnService() {
      * Android переводит приложения в туннель не сразу: рукопожатие уже прошло, а трафик ещё секунду
      * идёт напрямую. Пока это не закончилось, говорить «защищено» нельзя.
      */
-    private suspend fun waitForRoute() {
-        withTimeoutOrNull(ROUTE_TIMEOUT) { Vpn.network.first { it != null } }
-            ?: Log.w(TAG, "Android не сообщил о сети VPN")
+    private suspend fun waitForRoute(): Network? = withTimeoutOrNull(ROUTE_TIMEOUT) { Vpn.network.first { it != null } }
+
+    /** Проверяет, что через сервер открываются сайты. Пропавший интернет телефона серверу не засчитывается. */
+    private suspend fun passTraffic(): ExitPoint? {
+        while (true) {
+            val exit = waitForRoute()?.let { checkInternet(it) }
+            if (exit != null || online.value) return exit
+            waitForNetwork()
+        }
     }
 
     /** Следит за живым туннелем. Возвращается, когда связь потеряна и сама не восстанавливается. */
@@ -251,10 +269,24 @@ class DanikVpnService : VpnService() {
                 downloadRate = ((now.received - last.received) / seconds).toLong().coerceAtLeast(0),
                 uploadRate = ((now.sent - last.sent) / seconds).toLong().coerceAtLeast(0),
             )
-            if (after.phase != before.phase) show(after) else Vpn.state.value = after
+            if (after.phase != before.phase) {
+                show(after)
+                if (after.phase == Phase.On) refreshExit()
+            } else {
+                Vpn.state.value = after
+            }
             last = now
             lastAt = at
             if (lostFor > 45_000 && online.value) return
+        }
+    }
+
+    /** После смены сети сервер может выпускать нас в интернет с другого адреса. */
+    private fun refreshExit() {
+        val session = Vpn.state.value.since
+        scope.launch {
+            val exit = waitForRoute()?.let { checkInternet(it) } ?: return@launch
+            Vpn.state.update { if (it.since == session) it.copy(exit = exit) else it }
         }
     }
 

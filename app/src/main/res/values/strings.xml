@@ -18,7 +18,7 @@
     <string name="phase_no_network">Нет интернета</string>
     <string name="phase_no_network_hint">Подключимся, как только он появится</string>
     <string name="server_line">Сервер: %1$s</string>
-    <string name="switched">%1$s не отвечает, работает %2$s</string>
+    <string name="switched">%1$s не работает, подключён %2$s</string>
     <string name="exit_line">Сайты видят адрес %1$s</string>
     <string name="exit_line_country">%1$s, %2$s</string>
     <string name="no_traffic">Сервер на связи, но сайты через него не открываются. Попробуй другой.</string>
@@ -26,10 +26,10 @@
     <string name="upload">Отдача</string>
 
     <string name="servers">Сервер</string>
-    <string name="server_silent">Не отвечает</string>
+    <string name="server_silent">Не работает</string>
 
     <string name="failure_title">VPN не подключён</string>
-    <string name="failure_no_answer">Сервер не ответил. Проверь интернет или выбери другой сервер.</string>
+    <string name="failure_no_answer">Не удалось выйти в интернет через сервер. Проверь связь или выбери другой сервер.</string>
     <string name="failure_revoked">VPN выключила система или другое VPN-приложение.</string>
     <string name="failure_system">Android не дал запустить VPN. Попробуй ещё раз.</string>
     <string name="failure_denied">Без разрешения VPN не заработает. Если окно не появилось, выключи «Постоянную VPN» у другого приложения.</string>
@@ -40,7 +40,7 @@
     <string name="on_boot">Подключаться после включения телефона</string>
     <string name="on_boot_hint">Без твоего участия</string>
     <string name="failover">Запасной сервер</string>
-    <string name="failover_hint">Если выбранный не отвечает, перейти на другой</string>
+    <string name="failover_hint">Если выбранный не работает, перейти на другой</string>
     <string name="kill_switch">Запрет интернета без VPN</string>
     <string name="kill_switch_hint">Включается в настройках Android: шестерёнка рядом с Danik VPN</string>
 

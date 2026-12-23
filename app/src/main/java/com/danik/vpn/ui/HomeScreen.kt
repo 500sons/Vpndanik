@@ -70,12 +70,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.danik.vpn.R
-import com.danik.vpn.core.ExitPoint
 import com.danik.vpn.core.Phase
 import com.danik.vpn.core.Server
 import com.danik.vpn.core.Status
 import com.danik.vpn.core.countryName
-import com.danik.vpn.core.findExitPoint
 import com.danik.vpn.service.message
 import kotlinx.coroutines.delay
 
@@ -89,11 +87,6 @@ fun HomeScreen(
     onServer: (Server) -> Unit,
     onSettings: () -> Unit,
 ) {
-    val exit by produceState<Exit>(Exit.Checking, status.phase == Phase.On, status.server, status.since) {
-        value = Exit.Checking
-        if (status.phase == Phase.On) value = findExitPoint()?.let { Exit.Found(it) } ?: Exit.None
-    }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth > maxHeight && maxHeight < 560.dp
         val screenHeight = maxHeight
@@ -107,7 +100,7 @@ fun HomeScreen(
                         Modifier.weight(1.2f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        StatusBlock(status, servers, exit, denied, Modifier)
+                        StatusBlock(status, servers, denied, Modifier)
                         Spacer(Modifier.height(12.dp))
                         Controls(status, servers, selected, onToggle, onServer, compact = true)
                     }
@@ -125,7 +118,7 @@ fun HomeScreen(
                     Hero(status.phase, hero, onToggle)
                     Spacer(Modifier.height(24.dp))
                     // Высота с запасом, чтобы кнопка не прыгала, когда текст меняется
-                    StatusBlock(status, servers, exit, denied, Modifier.heightIn(min = 128.dp))
+                    StatusBlock(status, servers, denied, Modifier.heightIn(min = 128.dp))
                 }
                 Column(
                     Modifier.widthIn(max = 520.dp).padding(top = 16.dp, bottom = 16.dp),
@@ -136,12 +129,6 @@ fun HomeScreen(
             }
         }
     }
-}
-
-private sealed interface Exit {
-    data object Checking : Exit
-    data object None : Exit
-    class Found(val point: ExitPoint) : Exit
 }
 
 @Composable
@@ -223,7 +210,7 @@ private fun Hero(phase: Phase, size: Dp, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StatusBlock(status: Status, servers: List<Server>, exit: Exit, denied: Boolean, modifier: Modifier) {
+private fun StatusBlock(status: Status, servers: List<Server>, denied: Boolean, modifier: Modifier) {
     val language = stringResource(R.string.lang)
     val server = servers.find { it.id == status.server }?.name(language).orEmpty()
     Column(
@@ -259,7 +246,7 @@ private fun StatusBlock(status: Status, servers: List<Server>, exit: Exit, denie
             Phase.Connecting -> Hint(stringResource(R.string.server_line, server))
             Phase.Lost -> Hint(stringResource(R.string.phase_lost_hint))
             Phase.NoNetwork -> Hint(stringResource(R.string.phase_no_network_hint))
-            Phase.On -> Connected(status, servers, server, exit, language)
+            Phase.On -> Connected(status, servers, server, language)
         }
     }
 }
@@ -273,18 +260,18 @@ private fun Hint(text: String, warning: Boolean = false) = Text(
 )
 
 @Composable
-private fun Connected(status: Status, servers: List<Server>, server: String, exit: Exit, language: String) {
+private fun Connected(status: Status, servers: List<Server>, server: String, language: String) {
+    val exit = status.exit
     val switchedFrom = servers.find { it.id == status.switchedFrom }?.name(language)
     when {
-        exit == Exit.None -> Hint(stringResource(R.string.no_traffic), warning = true)
+        exit == null -> Hint(stringResource(R.string.no_traffic), warning = true)
         switchedFrom != null -> Hint(stringResource(R.string.switched, switchedFrom, server), warning = true)
-        exit is Exit.Found -> {
-            val country = countryName(exit.point.country, language)
-            val ip = exit.point.ip
+        exit.ip.isNotEmpty() -> {
+            val country = countryName(exit.country, language)
             Hint(
                 stringResource(
                     R.string.exit_line,
-                    if (country.isEmpty()) ip else stringResource(R.string.exit_line_country, ip, country),
+                    if (country.isEmpty()) exit.ip else stringResource(R.string.exit_line_country, exit.ip, country),
                 ),
             )
         }

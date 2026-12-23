@@ -20,7 +20,9 @@ data class Status(
     val failure: Failure? = null,
     /** Сервер, который выбрал человек, если пришлось перейти на другой. */
     val switchedFrom: String? = null,
-    /** Серверы, не ответившие при последней попытке. */
+    /** Адрес, который видят сайты. Null, если через сервер ничего не открывается. */
+    val exit: ExitPoint? = null,
+    /** Серверы, которые не ответили или не пропустили интернет при последней попытке. */
     val silent: Set<String> = emptySet(),
     val downloaded: Long = 0,
     val uploaded: Long = 0,

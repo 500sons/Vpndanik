@@ -29,7 +29,7 @@ jobs:
       - name: Тесты и сборка
         run: |
           set -o pipefail
-          ./gradlew :app:testDebugUnitTest :app:assembleRelease --console=plain 2>&1 | tee build.log
+          ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --console=plain 2>&1 | tee build.log
 
       - name: Показать ошибки сборки
         if: failure()
