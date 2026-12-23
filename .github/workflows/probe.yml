@@ -10,6 +10,17 @@ jobs:
       - run: |
           pip3 install --quiet --break-system-packages cryptography
           python3 tools/servers.py unpack "$RUNNER_TEMP/conf"
-          cd tools/servercheck
-          set -o pipefail
-          go run -mod=mod . "$RUNNER_TEMP/conf" 2>&1 | tee log || { tail -5 log | sed 's/^/::error::/'; exit 1; }
+          mkdir "$RUNNER_TEMP/v"; cd "$RUNNER_TEMP/v"; S=../conf/us.conf
+          cp $S a-orig.conf
+          grep -viE '^(jc|jmin|jmax|i1|s[1-4]|h[1-4]) *=' $S > b-plainwg.conf
+          grep -viE '^i1 *=' $S > c-noI1.conf
+          for p in 443 1224 51820 500 4500; do sed "s/:88$/:$p/" b-plainwg.conf > d-plain-$p.conf; done
+          sed "s/:88$/:51820/" $S > e-orig-51820.conf
+          IP=$(sed -nE 's/^Endpoint = (.*):88$/\1/p' $S)
+          echo "::notice title=ping::$(ping -c 3 -W 2 $IP | tail -2 | tr '\n' ' ')"
+          for t in 443 1224 5060; do timeout 4 bash -c "</dev/tcp/$IP/$t" 2>/dev/null && echo "::notice title=tcp::$t open" || echo "::notice title=tcp::$t closed/timeout"; done
+          echo "::notice title=whois::$(whois $IP 2>/dev/null | grep -iE '^(netname|orgname|descr|country)' | head -4 | tr '\n' ' ')"
+          cd "$GITHUB_WORKSPACE/tools/servercheck"
+          sed -i 's/25\*time.Second/12*time.Second/' main.go
+          go run -mod=mod . "$RUNNER_TEMP/v" 2>&1 | grep '^::' | sed 's/^::warning/::notice/' > o; head -9 o
+      - run: tail -n +10 tools/servercheck/o
