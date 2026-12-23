@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
@@ -48,6 +49,16 @@ func (l AndroidLogger) Printf(format string, args ...interface{}) {
 // protectedBind выводит UDP-сокеты из-под VPN в момент открытия, до первого пакета.
 type protectedBind struct {
 	*conn.StdNetBind
+	tried *atomic.Uint64
+}
+
+// Send считает все попытки отправки. В tx_bytes движка попадают только удачные, поэтому по нему
+// не отличить простой от сети, которая не принимает пакеты.
+func (b protectedBind) Send(buffers [][]byte, endpoint conn.Endpoint) error {
+	for _, buffer := range buffers {
+		b.tried.Add(uint64(len(buffer)))
+	}
+	return b.StdNetBind.Send(buffers, endpoint)
 }
 
 func (b protectedBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
@@ -77,6 +88,7 @@ var (
 type tunnel struct {
 	*device.Device
 	peers []*device.Peer
+	tried *atomic.Uint64
 }
 
 func findPeers(dev *device.Device, settings string) (peers []*device.Peer) {
@@ -121,7 +133,7 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 	}
 
 	logger.Verbosef("Attaching to interface %v", name)
-	bind := protectedBind{conn.NewStdNetBind().(*conn.StdNetBind)}
+	bind := protectedBind{conn.NewStdNetBind().(*conn.StdNetBind), new(atomic.Uint64)}
 	device := device.NewDevice(tun, bind, logger)
 
 	if err = device.IpcSet(settings); err != nil {
@@ -142,7 +154,7 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 	defer tunnelsLock.Unlock()
 	for i := int32(0); i < math.MaxInt32; i++ {
 		if _, exists := tunnels[i]; !exists {
-			tunnels[i] = &tunnel{device, findPeers(device, settings)}
+			tunnels[i] = &tunnel{device, findPeers(device, settings), bind.tried}
 			return i
 		}
 	}
@@ -177,16 +189,16 @@ func awgReconnect(tunnelHandle int32) int32 {
 //export awgGetConfig
 func awgGetConfig(tunnelHandle int32) *C.char {
 	tunnelsLock.Lock()
-	device, ok := tunnels[tunnelHandle]
+	tunnel, ok := tunnels[tunnelHandle]
 	tunnelsLock.Unlock()
 	if !ok {
 		return nil
 	}
-	settings, err := device.IpcGet()
+	settings, err := tunnel.IpcGet()
 	if err != nil {
 		return nil
 	}
-	return C.CString(settings)
+	return C.CString(fmt.Sprintf("%stried_bytes=%d\n", settings, tunnel.tried.Load()))
 }
 
 //export awgVersion

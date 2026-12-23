@@ -337,17 +337,18 @@ class DanikVpnService : VpnService() {
             val seconds = (at - lastAt).coerceAtLeast(250) / 1000.0
 
             // Рабочий туннель обновляет ключи каждые 2 минуты, с keepalive не позже 145 секунд.
-            // uptimeMillis не считает сон телефона, поэтому после пробуждения у движка есть время восстановиться самому, не обрывая соединения
+            // uptimeMillis не считает сон телефона, поэтому после пробуждения у движка есть время
+            // восстановиться самому, не обрывая соединения
             val age = System.currentTimeMillis() - now.handshake
             if (age < 165_000) lostSince = 0L else if (lostSince == 0L) lostSince = SystemClock.uptimeMillis()
             val lostFor = if (lostSince == 0L) 0 else SystemClock.uptimeMillis() - lostSince
 
-            // После смены сети соединение может попасть на мёртвый узел: мы шлём, а в ответ тишина.
+            // Соединение может попасть на мёртвый узел: мы шлём, а в ответ тишина.
             // Keepalive не в счёт, на него сервер не отвечает, и за две минуты набегает меньше 200 байт
             if (now.received != heard.received || !online.value) {
                 heard = now
                 unansweredSince = 0L
-            } else if (unansweredSince == 0L && now.sent - heard.sent > 300) {
+            } else if (unansweredSince == 0L && now.tried - heard.tried > 300) {
                 unansweredSince = SystemClock.uptimeMillis()
             }
             if (unansweredSince != 0L && SystemClock.uptimeMillis() - unansweredSince > SILENCE_LIMIT) return
@@ -452,12 +453,13 @@ class DanikVpnService : VpnService() {
     }
 
     /** [handshake] в миллисекундах, как System.currentTimeMillis(). Ноль, если рукопожатия ещё не было. */
-    private class Counters(val handshake: Long, val received: Long, val sent: Long)
+    private class Counters(val handshake: Long, val received: Long, val sent: Long, val tried: Long)
 
     private suspend fun counters() = withContext(engine) {
         var handshake = 0L
         var received = 0L
         var sent = 0L
+        var tried = 0L
         GoBackend.awgGetConfig(handle)?.lineSequence()?.forEach { line ->
             val value = line.substringAfter('=', "")
             when (line.substringBefore('=')) {
@@ -465,9 +467,10 @@ class DanikVpnService : VpnService() {
                 "last_handshake_time_nsec" -> handshake += (value.toLongOrNull() ?: 0) / 1_000_000
                 "rx_bytes" -> received += value.toLongOrNull() ?: 0
                 "tx_bytes" -> sent += value.toLongOrNull() ?: 0
+                "tried_bytes" -> tried = value.toLongOrNull() ?: 0
             }
         }
-        Counters(handshake, received, sent)
+        Counters(handshake, received, sent, tried)
     }
 
     companion object {

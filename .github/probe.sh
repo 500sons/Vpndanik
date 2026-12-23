@@ -56,11 +56,15 @@ adb shell svc wifi enable; sleep 12; ip; date +%T; texts
 echo "### сеть пропала совсем и вернулась"
 adb shell svc wifi disable; adb shell svc data disable; sleep 10; texts; tun
 adb shell svc wifi enable; adb shell svc data enable; date +%T; sleep 12; texts; ip
-echo "### сервер замолчал, а сайты открывают"
-adb shell iptables -I OUTPUT -p udp -d 162.159.192.140 -j DROP; adb shell iptables -I INPUT -p udp -s 162.159.192.140 -j DROP; date +%T
-for i in 1 2 3 4 5 6; do ip; date +%T; texts; done; tun; shot r7-lost
-adb shell iptables -D OUTPUT -p udp -d 162.159.192.140 -j DROP; adb shell iptables -D INPUT -p udp -s 162.159.192.140 -j DROP; date +%T
-for i in 1 2 3 4 5 6; do sleep 6; date +%T; texts; ui | grep -q Protected && break; done; ip; shot r7-recovered
+adb shell 'printf "iptables -I INPUT -p udp -s 162.159.192.140 -j DROP" > /data/local/tmp/in-I; printf "iptables -D INPUT -p udp -s 162.159.192.140 -j DROP" > /data/local/tmp/in-D; printf "iptables -I OUTPUT -p udp -d 162.159.192.140 -j DROP" > /data/local/tmp/out-I; printf "iptables -D OUTPUT -p udp -d 162.159.192.140 -j DROP" > /data/local/tmp/out-D'
+silence() {
+  echo "### сервер замолчал: $1"
+  adb shell sh /data/local/tmp/$1-I; date +%T
+  for i in 1 2 3 4 5; do ip; date +%T; texts; done; tun; shot r7-$1
+  adb shell sh /data/local/tmp/$1-D; date +%T
+  for i in 1 2 3 4 5 6; do sleep 5; date +%T; texts; ui | grep -q Protected && break; done; ip
+}
+silence in; silence out
 echo "### остановка и вход"
 adb shell am force-stop $P; sleep 3; echo "force-stop:"; tun; ip
 adb shell am start -n $A >/dev/null; sleep 8; echo "автоподключение при входе:"; tun; texts; ip
