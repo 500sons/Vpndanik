@@ -56,6 +56,7 @@ android {
         generateLocaleConfig = true
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -76,6 +77,9 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.core.ktx)
     implementation(libs.coroutines.android)
+
+    // java.time на Android 7: без этого движок падает при разборе адреса сервера
+    coreLibraryDesugaring(libs.desugar)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

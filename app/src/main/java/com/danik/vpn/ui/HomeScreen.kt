@@ -89,9 +89,9 @@ fun HomeScreen(
     onServer: (Server) -> Unit,
     onSettings: () -> Unit,
 ) {
-    val exit by produceState<ExitPoint?>(null, status.phase == Phase.On, status.server, status.since) {
-        value = null
-        if (status.phase == Phase.On) value = findExitPoint()
+    val exit by produceState<Exit>(Exit.Checking, status.phase == Phase.On, status.server, status.since) {
+        value = Exit.Checking
+        if (status.phase == Phase.On) value = findExitPoint()?.let { Exit.Found(it) } ?: Exit.None
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -107,9 +107,9 @@ fun HomeScreen(
                         Modifier.weight(1.2f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        StatusBlock(status, servers, exit, denied)
-                        Spacer(Modifier.height(16.dp))
-                        Controls(status, servers, selected, onToggle, onServer)
+                        StatusBlock(status, servers, exit, denied, Modifier)
+                        Spacer(Modifier.height(12.dp))
+                        Controls(status, servers, selected, onToggle, onServer, compact = true)
                     }
                 }
             }
@@ -124,17 +124,24 @@ fun HomeScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Hero(status.phase, hero, onToggle)
                     Spacer(Modifier.height(24.dp))
-                    StatusBlock(status, servers, exit, denied)
+                    // Высота с запасом, чтобы кнопка не прыгала, когда текст меняется
+                    StatusBlock(status, servers, exit, denied, Modifier.heightIn(min = 128.dp))
                 }
                 Column(
                     Modifier.widthIn(max = 520.dp).padding(top = 16.dp, bottom = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Controls(status, servers, selected, onToggle, onServer)
+                    Controls(status, servers, selected, onToggle, onServer, compact = false)
                 }
             }
         }
     }
+}
+
+private sealed interface Exit {
+    data object Checking : Exit
+    data object None : Exit
+    class Found(val point: ExitPoint) : Exit
 }
 
 @Composable
@@ -183,7 +190,7 @@ private fun Hero(phase: Phase, size: Dp, onClick: () -> Unit) {
     val track = Danik.colors.raised
     val accent = Danik.colors.accent
     val colors = ColorMatrix().apply { setToSaturation(0.12f + 0.88f * lit) }
-    val light = 0.68f + 0.32f * lit
+    val light = 0.82f + 0.18f * lit
     for (row in 0..2) for (column in 0..2) colors[row, column] = colors[row, column] * light
 
     Box(
@@ -216,11 +223,11 @@ private fun Hero(phase: Phase, size: Dp, onClick: () -> Unit) {
 }
 
 @Composable
-private fun StatusBlock(status: Status, servers: List<Server>, exit: ExitPoint?, denied: Boolean) {
+private fun StatusBlock(status: Status, servers: List<Server>, exit: Exit, denied: Boolean, modifier: Modifier) {
     val language = stringResource(R.string.lang)
     val server = servers.find { it.id == status.server }?.name(language).orEmpty()
     Column(
-        Modifier.fillMaxWidth().heightIn(min = 128.dp),
+        modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         AnimatedContent(
@@ -231,11 +238,11 @@ private fun StatusBlock(status: Status, servers: List<Server>, exit: ExitPoint?,
             Text(
                 stringResource(
                     when (phase) {
-                        Phase.Off -> R.string.state_off
-                        Phase.Connecting -> R.string.state_connecting
-                        Phase.On -> R.string.state_on
-                        Phase.Lost -> R.string.state_lost
-                        Phase.NoNetwork -> R.string.state_no_network
+                        Phase.Off -> R.string.phase_off
+                        Phase.Connecting -> R.string.phase_connecting
+                        Phase.On -> R.string.phase_on
+                        Phase.Lost -> R.string.phase_lost
+                        Phase.NoNetwork -> R.string.phase_no_network
                     },
                 ),
                 style = Danik.headline,
@@ -247,11 +254,11 @@ private fun StatusBlock(status: Status, servers: List<Server>, exit: ExitPoint?,
         when (status.phase) {
             Phase.Off -> {
                 val problem = if (denied) R.string.failure_denied else status.failure?.message
-                Hint(stringResource(problem ?: R.string.state_off_hint), warning = problem != null)
+                Hint(stringResource(problem ?: R.string.phase_off_hint), warning = problem != null)
             }
             Phase.Connecting -> Hint(stringResource(R.string.server_line, server))
-            Phase.Lost -> Hint(stringResource(R.string.state_lost_hint))
-            Phase.NoNetwork -> Hint(stringResource(R.string.state_no_network_hint))
+            Phase.Lost -> Hint(stringResource(R.string.phase_lost_hint))
+            Phase.NoNetwork -> Hint(stringResource(R.string.phase_no_network_hint))
             Phase.On -> Connected(status, servers, server, exit, language)
         }
     }
@@ -266,16 +273,22 @@ private fun Hint(text: String, warning: Boolean = false) = Text(
 )
 
 @Composable
-private fun Connected(status: Status, servers: List<Server>, server: String, exit: ExitPoint?, language: String) {
+private fun Connected(status: Status, servers: List<Server>, server: String, exit: Exit, language: String) {
     val switchedFrom = servers.find { it.id == status.switchedFrom }?.name(language)
-    if (switchedFrom != null) {
-        Hint(stringResource(R.string.switched, switchedFrom, server), warning = true)
-    } else {
-        val place = exit?.let {
-            val country = countryName(it.country, language)
-            if (country.isEmpty()) it.ip else stringResource(R.string.exit_line_country, it.ip, country)
+    when {
+        exit == Exit.None -> Hint(stringResource(R.string.no_traffic), warning = true)
+        switchedFrom != null -> Hint(stringResource(R.string.switched, switchedFrom, server), warning = true)
+        exit is Exit.Found -> {
+            val country = countryName(exit.point.country, language)
+            val ip = exit.point.ip
+            Hint(
+                stringResource(
+                    R.string.exit_line,
+                    if (country.isEmpty()) ip else stringResource(R.string.exit_line_country, ip, country),
+                ),
+            )
         }
-        Hint(if (place == null) stringResource(R.string.server_line, server) else stringResource(R.string.exit_line, place))
+        else -> Hint(stringResource(R.string.server_line, server))
     }
     Spacer(Modifier.height(14.dp))
     Row(
@@ -332,6 +345,7 @@ private fun Controls(
     selected: Server?,
     onToggle: () -> Unit,
     onServer: (Server) -> Unit,
+    compact: Boolean,
 ) {
     val language = stringResource(R.string.lang)
     val title = stringResource(R.string.servers)
@@ -350,6 +364,7 @@ private fun Controls(
                         language = language,
                         selected = server.id == selected?.id,
                         silent = server.id in status.silent,
+                        compact = compact,
                         onClick = { onServer(server) },
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -357,12 +372,12 @@ private fun Controls(
             }
         }
     }
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(if (compact) 12.dp else 16.dp))
     val off = status.phase == Phase.Off
     Button(
         onClick = onToggle,
         enabled = servers.isNotEmpty(),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else 60.dp),
         shape = RoundedCornerShape(20.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (off) Danik.colors.accent else Danik.colors.raised,
@@ -388,34 +403,51 @@ private fun ServerCard(
     language: String,
     selected: Boolean,
     silent: Boolean,
+    compact: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
     val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier
-            .clip(shape)
-            .background(Danik.colors.surface)
-            .border(BorderStroke(2.dp, if (selected) Danik.colors.accent else Color.Transparent), shape)
-            .selectable(selected, role = Role.RadioButton, onClick = onClick)
-            .padding(16.dp),
-    ) {
-        Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
-            when (server.icon) {
-                "us" -> Image(
-                    painterResource(R.drawable.flag_us),
-                    contentDescription = null,
-                    modifier = Modifier.size(34.dp, 25.dp).clip(RoundedCornerShape(6.dp)),
-                )
-                else -> Glyph(R.drawable.ic_globe, Modifier.size(26.dp), tint = Danik.colors.text)
-            }
+    val card = modifier
+        .clip(shape)
+        .background(Danik.colors.surface)
+        .border(BorderStroke(2.dp, if (selected) Danik.colors.accent else Color.Transparent), shape)
+        .selectable(selected, role = Role.RadioButton, onClick = onClick)
+    if (compact) {
+        Row(card.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            ServerIcon(server)
+            Spacer(Modifier.width(12.dp))
+            Column { ServerText(server, language, silent) }
         }
-        Spacer(Modifier.height(12.dp))
-        Text(server.name(language), style = Danik.title)
-        Text(
-            if (silent) stringResource(R.string.server_silent) else server.place(language),
-            style = Danik.body,
-            color = if (silent) Danik.colors.warning else Danik.colors.muted,
-        )
+    } else {
+        Column(card.padding(16.dp)) {
+            ServerIcon(server)
+            Spacer(Modifier.height(12.dp))
+            ServerText(server, language, silent)
+        }
     }
+}
+
+@Composable
+private fun ServerIcon(server: Server) {
+    Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+        when (server.icon) {
+            "us" -> Image(
+                painterResource(R.drawable.flag_us),
+                contentDescription = null,
+                modifier = Modifier.size(34.dp, 25.dp).clip(RoundedCornerShape(6.dp)),
+            )
+            else -> Glyph(R.drawable.ic_globe, Modifier.size(26.dp), tint = Danik.colors.text)
+        }
+    }
+}
+
+@Composable
+private fun ServerText(server: Server, language: String, silent: Boolean) {
+    Text(server.name(language), style = Danik.title)
+    Text(
+        if (silent) stringResource(R.string.server_silent) else server.place(language),
+        style = Danik.body,
+        color = if (silent) Danik.colors.warning else Danik.colors.muted,
+    )
 }

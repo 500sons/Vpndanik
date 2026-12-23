@@ -2,6 +2,7 @@ package com.danik.vpn.core
 
 import android.content.Context
 import android.content.Intent
+import android.net.Network
 import androidx.core.content.ContextCompat
 import com.danik.vpn.service.DanikVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,9 @@ data class Status(
 object Vpn {
     internal val state = MutableStateFlow(Status())
     val status = state.asStateFlow()
+
+    /** Сеть нашего VPN. Появляется, когда Android уже направил в туннель приложения, а не раньше. */
+    internal val network = MutableStateFlow<Network?>(null)
 
     /** Пока экран открыт, счётчики обновляются раз в секунду, иначе реже, чтобы не тратить батарею. */
     val screenVisible = MutableStateFlow(false)

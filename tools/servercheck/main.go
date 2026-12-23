@@ -90,6 +90,10 @@ func parse(path string) (*config, error) {
 			fmt.Fprintf(&c.uapi, "%s=%s\n", name, value)
 		}
 	}
+	// Без keepalive движок ждёт первых данных и не начинает рукопожатие
+	if !strings.Contains(c.uapi.String(), "persistent_keepalive_interval=") {
+		c.uapi.WriteString("persistent_keepalive_interval=25\n")
+	}
 	return c, nil
 }
 

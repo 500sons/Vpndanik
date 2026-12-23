@@ -25,6 +25,7 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -33,4 +34,5 @@ android {
 dependencies {
     implementation(libs.annotation)
     compileOnly(libs.jsr305)
+    coreLibraryDesugaring(libs.desugar)
 }

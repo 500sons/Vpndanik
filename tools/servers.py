@@ -30,10 +30,13 @@ def key() -> bytes:
 
 
 def normalize(text: str) -> str:
-    """Убирает комментарии и закрывает утечку IPv6.
+    """Убирает комментарии, закрывает утечку IPv6 и добавляет PersistentKeepalive.
 
     Если у туннеля есть IPv6-адрес, но в AllowedIPs нет ::/0, Android пускает
     весь IPv6-трафик мимо VPN и сайты видят настоящий адрес.
+
+    Без PersistentKeepalive движок здоровается с сервером, только когда есть что
+    отправить, и молчащий телефон не отличить от молчащего сервера.
     """
     lines = [l.strip() for l in text.splitlines()]
     lines = [l for l in lines if l and not l.startswith("#")]
@@ -46,6 +49,8 @@ def normalize(text: str) -> str:
             if "0.0.0.0/0" in nets and "::/0" not in nets:
                 line = "AllowedIPs = " + ", ".join(nets + ["::/0"])
         out.append(line)
+    if not any(l.lower().startswith("persistentkeepalive") for l in out):
+        out.append("PersistentKeepalive = 25")  # [Peer] в файле последний
     return "\n".join(out) + "\n"
 
 

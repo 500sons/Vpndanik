@@ -9,18 +9,19 @@
     <string name="back">Назад</string>
     <string name="settings">Настройки</string>
 
-    <string name="state_off">Не подключено</string>
-    <string name="state_off_hint">Сайты видят твой настоящий адрес</string>
-    <string name="state_connecting">Подключаемся…</string>
-    <string name="state_on">Защищено</string>
-    <string name="state_lost">Нет связи</string>
-    <string name="state_lost_hint">Восстанавливаем соединение</string>
-    <string name="state_no_network">Нет интернета</string>
-    <string name="state_no_network_hint">Подключимся, как только он появится</string>
+    <string name="phase_off">Не подключено</string>
+    <string name="phase_off_hint">Сайты видят твой настоящий адрес</string>
+    <string name="phase_connecting">Подключаемся…</string>
+    <string name="phase_on">Защищено</string>
+    <string name="phase_lost">Нет связи</string>
+    <string name="phase_lost_hint">Восстанавливаем соединение</string>
+    <string name="phase_no_network">Нет интернета</string>
+    <string name="phase_no_network_hint">Подключимся, как только он появится</string>
     <string name="server_line">Сервер: %1$s</string>
     <string name="switched">%1$s не отвечает, работает %2$s</string>
     <string name="exit_line">Сайты видят адрес %1$s</string>
     <string name="exit_line_country">%1$s, %2$s</string>
+    <string name="no_traffic">Сервер на связи, но сайты через него не открываются. Попробуй другой.</string>
     <string name="download">Загрузка</string>
     <string name="upload">Отдача</string>
 
@@ -57,7 +58,7 @@
     <string name="group_look">Оформление</string>
     <string name="theme_dark">Тёмное</string>
     <string name="theme_light">Светлое</string>
-    <string name="theme_system">Как в системе</string>
+    <string name="theme_system">Системное</string>
 
     <string name="about">Danik VPN %1$s</string>
     <string name="about_engine">Протокол AmneziaWG, движок %1$s</string>

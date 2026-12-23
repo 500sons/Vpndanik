@@ -46,10 +46,10 @@ object Notifications {
         val language = context.getString(R.string.lang)
         val server = context.app.servers.find { it.id == status.server }?.name(language).orEmpty()
         val title = when (status.phase) {
-            Phase.On -> context.getString(R.string.state_on)
-            Phase.NoNetwork -> context.getString(R.string.state_no_network)
-            Phase.Lost -> context.getString(R.string.state_lost)
-            else -> context.getString(R.string.state_connecting)
+            Phase.On -> context.getString(R.string.phase_on)
+            Phase.NoNetwork -> context.getString(R.string.phase_no_network)
+            Phase.Lost -> context.getString(R.string.phase_lost)
+            else -> context.getString(R.string.phase_connecting)
         }
         val stop = PendingIntent.getService(
             context,

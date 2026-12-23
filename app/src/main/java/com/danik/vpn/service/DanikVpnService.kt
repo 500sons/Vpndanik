@@ -60,6 +60,16 @@ class DanikVpnService : VpnService() {
         }
     }
 
+    private val vpnCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            Vpn.network.value = network
+        }
+
+        override fun onLost(network: Network) {
+            Vpn.network.compareAndSet(network, null)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         running = this
@@ -77,6 +87,11 @@ class DanikVpnService : VpnService() {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         connectivity.registerNetworkCallback(request, networkCallback)
+        val vpn = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        connectivity.registerNetworkCallback(vpn, vpnCallback)
     }
 
     /**
@@ -110,7 +125,11 @@ class DanikVpnService : VpnService() {
     override fun onDestroy() {
         if (running === this) running = null
         scope.cancel()
-        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        getSystemService(ConnectivityManager::class.java).run {
+            unregisterNetworkCallback(networkCallback)
+            unregisterNetworkCallback(vpnCallback)
+        }
+        Vpn.network.value = null
         // Обычно туннель к этому моменту уже закрыт. Это страховка на случай, если нас убирает система
         CoroutineScope(engine).launch { lower() }
         Vpn.state.update { if (it.active) Status(failure = Failure.System) else it }
@@ -154,6 +173,7 @@ class DanikVpnService : VpnService() {
             waitForNetwork()
             raise(server)
             if (waitForHandshake()) {
+                waitForRoute()
                 show(
                     Status(
                         phase = Phase.On,
@@ -192,6 +212,15 @@ class DanikVpnService : VpnService() {
         }
     }
 
+    /**
+     * Android переводит приложения в туннель не сразу: рукопожатие уже прошло, а трафик ещё секунду
+     * идёт напрямую. Пока это не закончилось, говорить «защищено» нельзя.
+     */
+    private suspend fun waitForRoute() {
+        withTimeoutOrNull(ROUTE_TIMEOUT) { Vpn.network.first { it != null } }
+            ?: Log.w(TAG, "Android не сообщил о сети VPN")
+    }
+
     /** Следит за живым туннелем. Возвращается, когда связь потеряна и сама не восстанавливается. */
     private suspend fun watch() {
         var last = counters()
@@ -204,10 +233,10 @@ class DanikVpnService : VpnService() {
             val at = SystemClock.elapsedRealtime()
             val seconds = (at - lastAt).coerceAtLeast(250) / 1000.0
 
-            // Рабочий туннель обновляет ключи каждые 2 минуты. uptimeMillis не считает сон телефона,
+            // Рабочий туннель обновляет ключи каждые 2 минуты, с keepalive не позже 145 секунд. uptimeMillis не считает сон телефона,
             // поэтому после пробуждения у движка есть время восстановиться самому, не обрывая соединения
             val age = System.currentTimeMillis() / 1000 - now.handshake
-            if (age < 150) lostSince = 0L else if (lostSince == 0L) lostSince = SystemClock.uptimeMillis()
+            if (age < 165) lostSince = 0L else if (lostSince == 0L) lostSince = SystemClock.uptimeMillis()
             val lostFor = if (lostSince == 0L) 0 else SystemClock.uptimeMillis() - lostSince
 
             val before = Vpn.state.value
@@ -311,6 +340,7 @@ class DanikVpnService : VpnService() {
 
         private const val TAG = "DanikVPN"
         private const val HANDSHAKE_TIMEOUT = 12_000L
+        private const val ROUTE_TIMEOUT = 10_000L
 
         var running: DanikVpnService? = null
             private set

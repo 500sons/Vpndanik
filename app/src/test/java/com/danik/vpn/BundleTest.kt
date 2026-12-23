@@ -27,6 +27,8 @@ class BundleTest {
             assertTrue(plan.engine.contains("\ni1=<b 0x"))
             assertTrue(plan.engine.contains("\njc="))
             assertTrue(plan.engine.contains("\nendpoint="))
+            // Без keepalive рукопожатие не начнётся, пока телефон молчит
+            assertTrue(plan.engine.contains("\npersistent_keepalive_interval=25"))
             assertTrue(plan.mtu in 1280..1500)
         }
     }

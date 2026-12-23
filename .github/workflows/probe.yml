@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v6
-      - run: ./gradlew :app:assembleRelease --console=plain -q
+      - run: ./gradlew :app:assembleRelease :app:lintRelease --console=plain -q
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -32,7 +32,7 @@ jobs:
           script: bash .github/probe.sh
       - if: always()
         run: |
-          mkdir -p shots; tar -C shots -czf out.tgz .
+          mkdir -p shots; cp app/build/reports/lint-results-release.txt app/build/reports/lint-results-release.xml shots/ || true; tar -C shots -czf out.tgz .
           base64 -w0 out.tgz > b64
           jq -n --rawfile c b64 '{content:$c,encoding:"base64"}' > body.json
           echo "::notice title=log::api${{ matrix.api }} $(gh api repos/$GITHUB_REPOSITORY/git/blobs --input body.json --jq .sha)"
