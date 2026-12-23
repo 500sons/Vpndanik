@@ -35,7 +35,7 @@ jobs:
         if: failure()
         run: |
           [ -f build.log ] || exit 0
-          grep -E '^e: |error:|FAILED|What went wrong|^> ' build.log | head -10 | sed 's/^/::error::/'
+          grep -E '^e: |error:|FAILED|^Execution failed|^ +> ' build.log | head -10 | sed 's/^/::error::/'
 
       - name: Проверить APK
         id: apk

@@ -14,7 +14,7 @@ fun hex(bytes: List<Int>) = "\"" + bytes.joinToString("") { "%02x".format(it) } 
 
 android {
     namespace = "com.danik.vpn"
-    compileSdk { version = release(37) }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
         applicationId = "com.danik.vpn"
