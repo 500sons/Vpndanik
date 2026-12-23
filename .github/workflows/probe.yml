@@ -4,12 +4,13 @@ permissions:
   contents: write
 jobs:
   ui:
-    needs: diag
+    needs: share
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env: { GH_TOKEN: "${{ github.token }}" }
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         api: [24, 36]
     steps:
@@ -37,15 +38,20 @@ jobs:
           base64 -w0 out.tgz > b64
           jq -n --rawfile c b64 '{content:$c,encoding:"base64"}' > body.json
           echo "::notice title=log::api${{ matrix.api }} $(gh api repos/$GITHUB_REPOSITORY/git/blobs --input body.json --jq .sha)"
-  diag:
+  share:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    strategy: { matrix: { n: [1, 2, 3, 4] } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with: { go-version: '1.25', cache: false }
-      - run: sleep 100
-      - run: |
+      - env: { N: "${{ matrix.n }}", T0: "${{ github.event.head_commit.timestamp }}" }
+        run: |
           pip3 install --quiet --break-system-packages cryptography
           python3 tools/servers.py unpack "$RUNNER_TEMP/conf"
-          cd .github/diag && go run -mod=mod . "$RUNNER_TEMP/conf" 2>&1 | tee out.txt || { tail -5 out.txt | sed 's/^/::error::/'; exit 1; }
+          cd .github/share && go build -mod=mod -o /tmp/share .
+          # первый один 30 секунд, остальные подключаются к нему с шагом 10 секунд
+          at=$(( $(date -d "$T0" +%s) + 200 + (N > 1 ? 20 + N * 10 : 0) ))
+          sleep $(( at - $(date +%s) ))
+          /tmp/share "$RUNNER_TEMP/conf"

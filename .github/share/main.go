@@ -9,6 +9,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -18,7 +21,6 @@ import (
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
-	"github.com/amnezia-vpn/amneziawg-go/v3/tun"
 	"github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 )
 
@@ -95,6 +97,36 @@ func parse(path string) (*config, error) {
 	return c, nil
 }
 
+func trace(stack *netstack.Net, network string) (string, error) {
+	client := http.Client{
+		Timeout: 4 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+				return stack.DialContext(ctx, network, address)
+			},
+		},
+	}
+	res, err := client.Get("https://www.cloudflare.com/cdn-cgi/trace")
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return "", err
+	}
+	var out []string
+	for _, line := range strings.Split(string(body), "\n") {
+		for _, want := range []string{"ip=", "loc=", "colo=", "warp="} {
+			if strings.HasPrefix(line, want) {
+				out = append(out, line)
+			}
+		}
+	}
+	return strings.Join(out, " "), nil
+}
+
 func check(path string) bool {
 	name := strings.TrimSuffix(filepath.Base(path), ".conf")
 	fail := func(stage string, err error) bool {
@@ -105,12 +137,11 @@ func check(path string) bool {
 	if err != nil {
 		return fail("конфиг", err)
 	}
-	tunnel, stack, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
+	tun, stack, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
 	if err != nil {
 		return fail("tun", err)
 	}
-	log := &sniffer{Device: tunnel}
-	dev := device.NewDevice(log, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, name+" "))
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, name+" "))
 	defer dev.Close()
 	if err := dev.IpcSet(c.uapi.String()); err != nil {
 		return fail("параметры AmneziaWG", err)
@@ -118,87 +149,31 @@ func check(path string) bool {
 	if err := dev.Up(); err != nil {
 		return fail("запуск", err)
 	}
-	start := time.Now()
-	for !handshake(dev) {
-		if time.Since(start) > 25*time.Second {
-			return fail("рукопожатие", fmt.Errorf("сервер не ответил за 25 секунд"))
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	took := time.Since(start).Round(time.Millisecond)
-	stat := func(tag string) string {
-		st, _ := dev.IpcGet()
-		out := tag
-		for _, l := range strings.Split(st, "\n") {
-			if strings.HasPrefix(l, "rx_bytes") || strings.HasPrefix(l, "tx_bytes") {
-				out += " " + l
-			}
-		}
-		return out
-	}
-	res := []string{"hs " + took.String(), stat("start")}
-	get := func(label, network, addr, req string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
+	begin := time.Now()
+	hs, marks := "нет", ""
+	ok, all := 0, 0
+	colo := ""
+	for time.Since(begin) < 90*time.Second {
 		t := time.Now()
-		c, err := stack.DialContext(ctx, network, addr)
-		if err != nil {
-			res = append(res, fmt.Sprintf("%s DIAL %v", label, err))
-			return
+		if hs == "нет" && handshake(dev) {
+			hs = time.Since(begin).Round(100 * time.Millisecond).String()
 		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(8 * time.Second))
-		c.Write([]byte(req))
-		b := make([]byte, 600)
-		n, err := c.Read(b)
-		res = append(res, fmt.Sprintf("%s n=%d err=%v %s %.60q", label, n, err, time.Since(t).Round(time.Millisecond), string(b[:n])))
-	}
-	q := "\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"
-	get("dns-own", "udp4", c.dns[0].String()+":53", q)
-	get("dns-1111", "udp4", "1.1.1.1:53", q)
-	get("http4", "tcp4", "1.1.1.1:80", "GET /cdn-cgi/trace HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n")
-	get("http6", "tcp6", "[2606:4700:4700::1111]:80", "GET /cdn-cgi/trace HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n")
-	for _, h := range []string{"protonvpn.com", "example.com", "wikipedia.org"} {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		ips, err := stack.LookupContextHost(ctx, h)
-		cancel()
-		res = append(res, fmt.Sprintf("lookup %s %v %v", h, ips, err))
-		for _, ip := range ips {
-			if !strings.Contains(ip, ":") {
-				get("http "+h, "tcp4", ip+":80", "GET / HTTP/1.0\r\nHost: "+h+"\r\n\r\n")
-				break
-			}
+		out, err := trace(stack, "tcp4")
+		all++
+		if err == nil {
+			ok++
+			marks += "+"
+			colo = out
+		} else {
+			marks += "-"
 		}
+		if hs == "нет" && handshake(dev) {
+			hs = "~" + time.Since(begin).Round(time.Second).String()
+		}
+		time.Sleep(time.Until(t.Add(3 * time.Second)))
 	}
-	get("agent", "tcp4", "10.2.0.1:65432", "")
-	res = append(res, stat("end"))
-	fmt.Printf("::notice title=packets %s::%s\n", name, strings.Join(log.lines, " ; "))
-	fmt.Printf("::notice title=diag %s %s::%s\n", name, os.Getenv("TAG"), strings.Join(res, " | "))
+	fmt.Printf("::notice title=share %s::начал %s, рукопожатие %s, запросы %d/%d %s | %s\n", os.Getenv("N"), begin.UTC().Format("15:04:05"), hs, ok, all, marks, colo)
 	return true
-}
-
-type sniffer struct {
-	tun.Device
-	lines []string
-}
-
-func (s *sniffer) Write(bufs [][]byte, offset int) (int, error) {
-	for _, b := range bufs {
-		p := b[offset:]
-		if len(p) >= 28 && p[0]>>4 == 4 && len(s.lines) < 40 {
-			h := int(p[0]&15) * 4
-			l := fmt.Sprintf("%d.%d.%d.%d p%d len%d", p[12], p[13], p[14], p[15], p[9], len(p))
-			if p[9] == 6 {
-				l += fmt.Sprintf(" sport%d flags%02x", int(p[h])<<8|int(p[h+1]), p[h+13])
-			} else {
-				l += fmt.Sprintf(" % x", p[h:min(len(p), h+12)])
-			}
-			s.lines = append(s.lines, l)
-		} else if len(p) >= 48 && p[0]>>4 == 6 && len(s.lines) < 40 {
-			s.lines = append(s.lines, fmt.Sprintf("v6 nh%d len%d % x", p[6], len(p), p[40:48]))
-		}
-	}
-	return s.Device.Write(bufs, offset)
 }
 
 func handshake(dev *device.Device) bool {
@@ -208,7 +183,7 @@ func handshake(dev *device.Device) bool {
 }
 
 func main() {
-	files, _ := filepath.Glob(filepath.Join(os.Args[1], "*.conf"))
+	files := []string{filepath.Join(os.Args[1], "global.conf")}
 	ok := len(files) > 0
 	for _, f := range files {
 		ok = check(f) && ok
