@@ -2,7 +2,7 @@
  *
  * Copyright © 2017-2022 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.
  *
- * Изменено для Danik VPN: сокеты защищаются при открытии, UAPI-сокет убран.
+ * Изменено для Danik VPN: сокеты защищаются при открытии, UAPI-сокет убран, добавлен awgReconnect.
  */
 
 package main
@@ -71,8 +71,39 @@ func (b protectedBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 
 var (
 	tunnelsLock sync.Mutex
-	tunnels     = make(map[int32]*device.Device)
+	tunnels     = make(map[int32]*tunnel)
 )
+
+type tunnel struct {
+	*device.Device
+	peers []*device.Peer
+}
+
+func findPeers(dev *device.Device, settings string) (peers []*device.Peer) {
+	for line := range strings.Lines(settings) {
+		var key device.NoisePublicKey
+		hex, ok := strings.CutPrefix(strings.TrimSpace(line), "public_key=")
+		if ok && key.FromHex(hex) == nil {
+			peers = append(peers, dev.LookupPeer(key))
+		}
+	}
+	return peers
+}
+
+// reconnect открывает новый UDP-порт и сразу здоровается с сервером заново.
+func (t *tunnel) reconnect() error {
+	if err := t.IpcSet("listen_port=0\n"); err != nil {
+		return err
+	}
+	for _, peer := range t.peers {
+		// Старый ключ на новом узле может быть неизвестен. Заодно снимается пауза в 5 секунд между рукопожатиями
+		peer.ExpireCurrentKeypairs()
+		if err := peer.SendHandshakeInitiation(false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 //export awgTurnOn
 func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
@@ -111,7 +142,7 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 	defer tunnelsLock.Unlock()
 	for i := int32(0); i < math.MaxInt32; i++ {
 		if _, exists := tunnels[i]; !exists {
-			tunnels[i] = device
+			tunnels[i] = &tunnel{device, findPeers(device, settings)}
 			return i
 		}
 	}
@@ -128,6 +159,19 @@ func awgTurnOff(tunnelHandle int32) {
 	if ok {
 		device.Close()
 	}
+}
+
+// awgReconnect возвращает 0, если новое рукопожатие отправлено.
+//
+//export awgReconnect
+func awgReconnect(tunnelHandle int32) int32 {
+	tunnelsLock.Lock()
+	tunnel, ok := tunnels[tunnelHandle]
+	tunnelsLock.Unlock()
+	if !ok || tunnel.reconnect() != nil {
+		return -1
+	}
+	return 0
 }
 
 //export awgGetConfig

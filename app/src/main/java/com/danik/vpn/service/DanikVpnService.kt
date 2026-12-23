@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
@@ -32,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -47,18 +49,37 @@ class DanikVpnService : VpnService() {
     private val engine = Dispatchers.IO.limitedParallelism(1)
     private var handle = -1
 
+    /** Сервер, на который поднят туннель в этом сеансе. */
+    private var raised: String? = null
+
     private var session: Job? = null
+    private var guard: Job? = null
     private var lastStart = 0
 
     private val online = MutableStateFlow(true)
     private val networks = mutableSetOf<Network>()
+
+    /** Растёт, когда телефон переходит между Wi-Fi и мобильной сетью. */
+    private val networkChanges = MutableStateFlow(0)
+
+    /** Не даёт уснуть посреди переподключения. Всегда с пределом по времени, чтобы беречь батарею. */
+    private val awake by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DanikVPN:reconnect")
+            .apply { setReferenceCounted(false) }
+    }
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = track { add(network) }
         override fun onLost(network: Network) = track { remove(network) }
 
-        private fun track(change: MutableSet<Network>.() -> Unit) = synchronized(networks) {
-            networks.change()
-            online.value = networks.isNotEmpty()
+        private fun track(change: MutableSet<Network>.() -> Boolean) {
+            synchronized(networks) {
+                if (!networks.change()) return
+                online.value = networks.isNotEmpty()
+            }
+            awake.acquire(AWAKE_LIMIT)
+            networkChanges.update { it + 1 }
         }
     }
 
@@ -121,6 +142,13 @@ class DanikVpnService : VpnService() {
             restart { finish(Failure.System) }
             return START_NOT_STICKY
         }
+        guard?.cancel()
+        guard = scope.launch {
+            while (true) {
+                Watchdog.postpone(this@DanikVpnService)
+                delay(Watchdog.PERIOD / 2)
+            }
+        }
         restart {
             if (server == null) finish(Failure.System) else keepConnected(server)
         }
@@ -139,6 +167,7 @@ class DanikVpnService : VpnService() {
             unregisterNetworkCallback(vpnCallback)
         }
         Vpn.network.value = null
+        awake.release()
         // Обычно туннель к этому моменту уже закрыт. Это страховка на случай, если нас убирает система
         CoroutineScope(engine).launch { lower() }
         Vpn.state.update { if (it.active) Status(failure = Failure.System) else it }
@@ -162,9 +191,12 @@ class DanikVpnService : VpnService() {
     }
 
     private suspend fun keepConnected(wanted: Server) {
+        raised = null
         var current = dial(wanted, wanted, Phase.Connecting) ?: return finish(Failure.NoAnswer)
         while (true) {
-            watch()
+            awake.release()
+            watch(current)
+            awake.acquire(AWAKE_LIMIT)
             // VPN уже работал, поэтому сам он больше не выключается: туннель остаётся на месте и держит
             // трафик внутри, пока связь не вернётся или человек не нажмёт «Отключить»
             var next = dial(wanted, current, Phase.Lost)
@@ -210,13 +242,23 @@ class DanikVpnService : VpnService() {
 
     /**
      * У WARP примерно каждое пятое соединение не попадает на живой узел, и сколько ни повторяй
-     * рукопожатие, с того же порта ответа не будет. Поэтому не ждём долго, а поднимаем туннель заново:
-     * порт меняется, и следующая попытка обычно проходит за доли секунды.
+     * рукопожатие, с того же порта ответа не будет. Поэтому не ждём долго, а меняем порт:
+     * следующая попытка обычно проходит за доли секунды.
      */
     private suspend fun raiseUntilAnswered(server: Server): Boolean = HANDSHAKE_TIMEOUTS.any { timeout ->
         waitForNetwork()
-        raise(server)
-        waitForHandshake(timeout)
+        greet(server, timeout)
+    }
+
+    /** Начинает новое рукопожатие и ждёт ответа. Уже поднятый туннель остаётся на месте и меняет только порт. */
+    private suspend fun greet(server: Server, timeout: Long): Boolean {
+        val before = if (raised == server.id) counters().handshake else 0
+        val reused = raised == server.id && withContext(engine) { GoBackend.awgReconnect(handle) } == 0
+        if (!reused) {
+            raise(server)
+            raised = server.id
+        }
+        return waitForHandshake(if (reused) before else 0, timeout)
     }
 
     private suspend fun waitForNetwork() {
@@ -227,10 +269,10 @@ class DanikVpnService : VpnService() {
         show(before)
     }
 
-    private suspend fun waitForHandshake(timeout: Long): Boolean {
+    private suspend fun waitForHandshake(before: Long, timeout: Long): Boolean {
         while (true) {
             val answered = withTimeoutOrNull(timeout) {
-                while (counters().handshake == 0L) delay(150)
+                while (counters().handshake == before) delay(150)
                 true
             }
             if (answered == true) return true
@@ -256,23 +298,37 @@ class DanikVpnService : VpnService() {
     }
 
     /** Следит за живым туннелем. Возвращается, когда связь потеряна и сама не восстанавливается. */
-    private suspend fun watch() {
+    private suspend fun watch(server: Server) {
         var last = counters()
         var lastAt = SystemClock.elapsedRealtime()
         var lostSince = 0L
         var heard = last
         var unansweredSince = 0L
+        var network = networkChanges.value
         while (true) {
             val visible = Vpn.screenVisible.value
-            withTimeoutOrNull(if (visible) 1_000 else 20_000) { Vpn.screenVisible.first { it != visible } }
+            withTimeoutOrNull(if (visible) 1_000 else 20_000) {
+                combine(Vpn.screenVisible, networkChanges) { screen, change -> screen != visible || change != network }
+                    .first { it }
+            }
+            if (networkChanges.value != network) {
+                delay(NETWORK_SETTLES)
+                network = networkChanges.value
+                // Из новой сети дорога до сервера другая. Здороваемся сразу, а не ждём, пока связь пропадёт
+                if (online.value) {
+                    if (!greet(server, HANDSHAKE_TIMEOUTS.first())) return
+                    awake.release()
+                    if (Vpn.state.value.phase == Phase.On) refreshExit()
+                }
+            }
             val now = counters()
             val at = SystemClock.elapsedRealtime()
             val seconds = (at - lastAt).coerceAtLeast(250) / 1000.0
 
-            // Рабочий туннель обновляет ключи каждые 2 минуты, с keepalive не позже 145 секунд. uptimeMillis не считает сон телефона,
-            // поэтому после пробуждения у движка есть время восстановиться самому, не обрывая соединения
-            val age = System.currentTimeMillis() / 1000 - now.handshake
-            if (age < 165) lostSince = 0L else if (lostSince == 0L) lostSince = SystemClock.uptimeMillis()
+            // Рабочий туннель обновляет ключи каждые 2 минуты, с keepalive не позже 145 секунд.
+            // uptimeMillis не считает сон телефона, поэтому после пробуждения у движка есть время восстановиться самому, не обрывая соединения
+            val age = System.currentTimeMillis() - now.handshake
+            if (age < 165_000) lostSince = 0L else if (lostSince == 0L) lostSince = SystemClock.uptimeMillis()
             val lostFor = if (lostSince == 0L) 0 else SystemClock.uptimeMillis() - lostSince
 
             // После смены сети соединение может попасть на мёртвый узел: мы шлём, а в ответ тишина.
@@ -324,6 +380,10 @@ class DanikVpnService : VpnService() {
     }
 
     private suspend fun finish(failure: Failure?) {
+        guard?.cancel()
+        Watchdog.cancel(this)
+        awake.release()
+        raised = null
         withContext(engine) { lower() }
         val before = Vpn.state.value
         Vpn.state.value = Status(server = before.server, failure = failure, silent = before.silent)
@@ -333,7 +393,10 @@ class DanikVpnService : VpnService() {
         stopSelf(lastStart)
     }
 
-    /** Поднимает туннель. Новый интерфейс сменяет старый без паузы, трафик не идёт мимо VPN. */
+    /**
+     * Поднимает туннель. Новый интерфейс создаётся до закрытия старого, но Android 7 всё равно остаётся без VPN
+     * на несколько десятков миллисекунд. Поэтому после обрыва связи интерфейс не пересоздаётся, см. [greet].
+     */
     private suspend fun raise(server: Server) = withContext(engine) {
         val options = app.prefs.state.value.tunnel
         val plan = planTunnel(server.config(), options)
@@ -376,6 +439,7 @@ class DanikVpnService : VpnService() {
         }
     }
 
+    /** [handshake] в миллисекундах, как System.currentTimeMillis(). Ноль, если рукопожатия ещё не было. */
     private class Counters(val handshake: Long, val received: Long, val sent: Long)
 
     private suspend fun counters() = withContext(engine) {
@@ -385,7 +449,8 @@ class DanikVpnService : VpnService() {
         GoBackend.awgGetConfig(handle)?.lineSequence()?.forEach { line ->
             val value = line.substringAfter('=', "")
             when (line.substringBefore('=')) {
-                "last_handshake_time_sec" -> handshake = maxOf(handshake, value.toLongOrNull() ?: 0)
+                "last_handshake_time_sec" -> handshake += (value.toLongOrNull() ?: 0) * 1000
+                "last_handshake_time_nsec" -> handshake += (value.toLongOrNull() ?: 0) / 1_000_000
                 "rx_bytes" -> received += value.toLongOrNull() ?: 0
                 "tx_bytes" -> sent += value.toLongOrNull() ?: 0
             }
@@ -402,6 +467,8 @@ class DanikVpnService : VpnService() {
         private val HANDSHAKE_TIMEOUTS = listOf(4_000L, 5_000L, 8_000L)
         private const val SILENCE_LIMIT = 12_000L
         private const val REDIAL_PAUSE = 10_000L
+        private const val NETWORK_SETTLES = 800L
+        private const val AWAKE_LIMIT = 40_000L
         private const val ROUTE_TIMEOUT = 10_000L
 
         var running: DanikVpnService? = null

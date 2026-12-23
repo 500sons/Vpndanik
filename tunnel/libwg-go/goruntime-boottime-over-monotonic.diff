@@ -166,6 +166,27 @@ index 1448670b91..7d2ee3231c 100644
  
  	MOVD	R15, R7			// Backup stack pointer
  
+diff --git a/src/runtime/time_linux_amd64.s b/src/runtime/time_linux_amd64.s
+--- a/src/runtime/time_linux_amd64.s
++++ b/src/runtime/time_linux_amd64.s
+@@ -46,7 +46,7 @@
+ 	JEQ	fallback
+ 	CALL	AX
+ 
+-	MOVL	$1, DI // CLOCK_MONOTONIC
++	MOVL	$7, DI // CLOCK_BOOTTIME
+ 	LEAQ	0(SP), SI
+ 	MOVQ	runtime·vdsoClockgettimeSym(SB), AX
+ 	CALL	AX
+@@ -79,7 +79,7 @@
+ 	MOVQ	$SYS_clock_gettime, AX
+ 	SYSCALL
+ 
+-	MOVL	$1, DI // CLOCK_MONOTONIC
++	MOVL	$7, DI // CLOCK_BOOTTIME
+ 	LEAQ	0(SP), SI
+ 	MOVQ	$SYS_clock_gettime, AX
+ 	SYSCALL
 -- 
 2.17.1
 

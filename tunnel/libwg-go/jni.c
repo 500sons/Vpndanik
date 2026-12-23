@@ -2,7 +2,7 @@
  *
  * Copyright © 2017-2021 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.
  *
- * Изменено для Danik VPN: добавлен awgSetProtector.
+ * Изменено для Danik VPN: добавлены awgSetProtector и awgReconnect.
  */
 
 #include <jni.h>
@@ -13,6 +13,7 @@
 struct go_string { const char *str; long n; };
 extern int awgTurnOn(struct go_string ifname, int tun_fd, struct go_string settings);
 extern void awgTurnOff(int handle);
+extern int awgReconnect(int handle);
 extern char *awgGetConfig(int handle);
 extern char *awgVersion();
 
@@ -101,6 +102,11 @@ JNIEXPORT jint JNICALL Java_org_amnezia_awg_GoBackend_awgTurnOn(JNIEnv *env, jcl
 JNIEXPORT void JNICALL Java_org_amnezia_awg_GoBackend_awgTurnOff(JNIEnv *env, jclass c, jint handle)
 {
 	awgTurnOff(handle);
+}
+
+JNIEXPORT jint JNICALL Java_org_amnezia_awg_GoBackend_awgReconnect(JNIEnv *env, jclass c, jint handle)
+{
+	return awgReconnect(handle);
 }
 
 JNIEXPORT jstring JNICALL Java_org_amnezia_awg_GoBackend_awgGetConfig(JNIEnv *env, jclass c, jint handle)

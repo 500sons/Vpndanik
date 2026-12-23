@@ -21,6 +21,9 @@ public final class GoBackend {
 
     public static native void awgTurnOff(int handle);
 
+    /** Открывает новый UDP-порт и начинает новое рукопожатие, не трогая интерфейс. Возвращает 0 при успехе. */
+    public static native int awgReconnect(int handle);
+
     @Nullable
     public static native String awgGetConfig(int handle);
 
