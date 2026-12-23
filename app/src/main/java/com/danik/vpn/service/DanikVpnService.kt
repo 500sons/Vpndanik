@@ -54,13 +54,16 @@ class DanikVpnService : VpnService() {
 
     private var session: Job? = null
     private var guard: Job? = null
+    private var exitCheck: Job? = null
     private var lastStart = 0
 
     private val online = MutableStateFlow(true)
-    private val networks = mutableSetOf<Network>()
 
-    /** Растёт, когда телефон переходит между Wi-Fi и мобильной сетью. */
-    private val networkChanges = MutableStateFlow(0)
+    /** Все сети телефона с интернетом, кроме VPN. Последняя появившаяся в конце. */
+    private val networks = linkedMapOf<Network, NetworkCapabilities?>()
+
+    /** Сеть, через которую сейчас идёт туннель. */
+    private val carrier = MutableStateFlow<Network?>(null)
 
     /** Не даёт уснуть посреди переподключения. Всегда с пределом по времени, чтобы беречь батарею. */
     private val awake by lazy {
@@ -69,19 +72,29 @@ class DanikVpnService : VpnService() {
             .apply { setReferenceCounted(false) }
     }
 
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = track { add(network) }
+        override fun onAvailable(network: Network) = track { this[network] = connectivity.getNetworkCapabilities(network) }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+            track { if (network in this) this[network] = capabilities }
         override fun onLost(network: Network) = track { remove(network) }
 
-        private fun track(change: MutableSet<Network>.() -> Boolean) {
-            synchronized(networks) {
-                if (!networks.change()) return
-                online.value = networks.isNotEmpty()
-            }
-            awake.acquire(AWAKE_LIMIT)
-            networkChanges.update { it + 1 }
+        private fun track(change: MutableMap<Network, NetworkCapabilities?>.() -> Unit) = synchronized(networks) {
+            networks.change()
+            val best = bestNetwork()
+            if (carrier.value != best) awake.acquire(AWAKE_LIMIT)
+            carrier.value = best
+            online.value = best != null
         }
     }
+
+    /** Android сам выбирает основную сеть так же: сначала проверенную, потом Wi-Fi, и новую вместо старой. */
+    private fun bestNetwork(): Network? = networks.entries.toList().asReversed().maxWithOrNull(
+        compareBy(
+            { it.value?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true },
+            { it.value?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == false },
+        ),
+    )?.key
 
     private val vpnCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -97,7 +110,6 @@ class DanikVpnService : VpnService() {
         super.onCreate()
         running = this
         GoBackend.awgSetProtector { socket -> protect(socket) }
-        val connectivity = getSystemService(ConnectivityManager::class.java)
         @Suppress("DEPRECATION")
         online.value = connectivity.allNetworks.any { network ->
             val capabilities = connectivity.getNetworkCapabilities(network)
@@ -162,10 +174,8 @@ class DanikVpnService : VpnService() {
     override fun onDestroy() {
         if (running === this) running = null
         scope.cancel()
-        getSystemService(ConnectivityManager::class.java).run {
-            unregisterNetworkCallback(networkCallback)
-            unregisterNetworkCallback(vpnCallback)
-        }
+        connectivity.unregisterNetworkCallback(networkCallback)
+        connectivity.unregisterNetworkCallback(vpnCallback)
         Vpn.network.value = null
         awake.release()
         // Обычно туннель к этому моменту уже закрыт. Это страховка на случай, если нас убирает система
@@ -216,6 +226,7 @@ class DanikVpnService : VpnService() {
             listOf(first)
         }
         val silent = mutableSetOf<String>()
+        val before = Vpn.state.value.takeIf { phase == Phase.Lost && it.server == first.id }
         for (server in queue) {
             show(Status(phase, server.id, silent = silent.toSet()))
             val answered = raiseUntilAnswered(server)
@@ -226,7 +237,8 @@ class DanikVpnService : VpnService() {
                     Status(
                         phase = Phase.On,
                         server = server.id,
-                        since = System.currentTimeMillis(),
+                        // После короткого обрыва на том же сервере это всё ещё тот же сеанс
+                        since = before?.since?.takeIf { it > 0 && server == first } ?: System.currentTimeMillis(),
                         exit = exit,
                         switchedFrom = wanted.id.takeIf { it != server.id },
                         silent = silent.toSet(),
@@ -304,16 +316,15 @@ class DanikVpnService : VpnService() {
         var lostSince = 0L
         var heard = last
         var unansweredSince = 0L
-        var network = networkChanges.value
+        var network = carrier.value
         while (true) {
             val visible = Vpn.screenVisible.value
             withTimeoutOrNull(if (visible) 1_000 else 20_000) {
-                combine(Vpn.screenVisible, networkChanges) { screen, change -> screen != visible || change != network }
-                    .first { it }
+                combine(Vpn.screenVisible, carrier) { screen, now -> screen != visible || now != network }.first { it }
             }
-            if (networkChanges.value != network) {
+            if (carrier.value != network) {
                 delay(NETWORK_SETTLES)
-                network = networkChanges.value
+                network = carrier.value
                 // Из новой сети дорога до сервера другая. Здороваемся сразу, а не ждём, пока связь пропадёт
                 if (online.value) {
                     if (!greet(server, HANDSHAKE_TIMEOUTS.first())) return
@@ -368,7 +379,8 @@ class DanikVpnService : VpnService() {
     /** После смены сети сервер может выпускать нас в интернет с другого адреса. */
     private fun refreshExit() {
         val session = Vpn.state.value.since
-        scope.launch {
+        exitCheck?.cancel()
+        exitCheck = scope.launch {
             val exit = waitForRoute()?.let { checkInternet(it) } ?: return@launch
             Vpn.state.update { if (it.since == session) it.copy(exit = exit) else it }
         }
