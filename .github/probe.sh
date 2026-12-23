@@ -64,12 +64,12 @@ for i in 1 2 3 4 5 6; do sleep 6; date +%T; texts; ui | grep -q Protected && bre
 echo "### остановка и вход"
 adb shell am force-stop $P; sleep 3; echo "force-stop:"; tun; ip
 adb shell am start -n $A >/dev/null; sleep 8; echo "автоподключение при входе:"; tun; texts; ip
-echo "### долгая работа: 4 минуты с выключенным экраном"
-on; adb shell input keyevent 26; for i in 1 2 3 4; do sleep 50; date +%T; ip; done; adb shell input keyevent 224; adb shell wm dismiss-keyguard; adb shell input keyevent 82; sleep 2; date +%T; ip; texts
 echo "### перезагрузка"
 adb reboot; sleep 10; adb wait-for-device; for i in $(seq 90); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 2; done
 $(type -P adb) logcat > $O/logcat2.txt 2>/dev/null &
-sleep 45; adb shell pidof $P; tun; ip; shot r6-boot
+for i in $(seq 12); do sleep 10; date +%T; adb shell pidof $P; x=$(tun); echo "$x"; [ -n "$x" ] && break; done; sleep 8; ip; shot r6-boot
+echo "### долгая работа: 4 минуты с выключенным экраном"
+on; adb shell input keyevent 26; for i in 1 2 3 4; do sleep 50; date +%T; ip; done; adb shell input keyevent 224; adb shell wm dismiss-keyguard; adb shell input keyevent 82; sleep 2; date +%T; ip; texts
 sleep 2; kill $(jobs -p); pkill -f "adb logcat"
 cat $O/logcat.txt $O/logcat2.txt | grep -B1 -A14 'FATAL EXCEPTION' | grep -A14 "$P" | head -60
 grep -hE 'DanikVPN|ANR in|panic|SIGSEGV|Fatal signal' $O/logcat*.txt | grep -iE 'danik|panic|signal' | head -30
