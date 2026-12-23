@@ -5,16 +5,13 @@
 package main
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -97,83 +94,31 @@ func parse(path string) (*config, error) {
 	return c, nil
 }
 
-func trace(stack *netstack.Net, network string) (string, error) {
-	client := http.Client{
-		Timeout: 4 * time.Second,
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-				return stack.DialContext(ctx, network, address)
-			},
-		},
-	}
-	res, err := client.Get("https://www.cloudflare.com/cdn-cgi/trace")
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", err
-	}
-	var out []string
-	for _, line := range strings.Split(string(body), "\n") {
-		for _, want := range []string{"ip=", "loc=", "colo=", "warp="} {
-			if strings.HasPrefix(line, want) {
-				out = append(out, line)
-			}
-		}
-	}
-	return strings.Join(out, " "), nil
-}
-
-func check(path string) bool {
-	name := strings.TrimSuffix(filepath.Base(path), ".conf")
-	fail := func(stage string, err error) bool {
-		fmt.Printf("::warning title=Сервер %s::%s: %v\n", name, stage, err)
-		return false
-	}
+func try(path string, edit func(string) string) string {
 	c, err := parse(path)
 	if err != nil {
-		return fail("конфиг", err)
+		return err.Error()
 	}
-	tun, stack, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
+	tun, _, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
 	if err != nil {
-		return fail("tun", err)
+		return err.Error()
 	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, name+" "))
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	defer dev.Close()
-	if err := dev.IpcSet(c.uapi.String()); err != nil {
-		return fail("параметры AmneziaWG", err)
+	if err := dev.IpcSet(edit(c.uapi.String())); err != nil {
+		return err.Error()
 	}
 	if err := dev.Up(); err != nil {
-		return fail("запуск", err)
+		return err.Error()
 	}
-	begin := time.Now()
-	hs, marks := "нет", ""
-	ok, all := 0, 0
-	colo := ""
-	for time.Since(begin) < 90*time.Second {
-		t := time.Now()
-		if hs == "нет" && handshake(dev) {
-			hs = time.Since(begin).Round(100 * time.Millisecond).String()
+	t := time.Now()
+	for time.Since(t) < 11*time.Second {
+		if handshake(dev) {
+			return time.Since(t).Round(100 * time.Millisecond).String()
 		}
-		out, err := trace(stack, "tcp4")
-		all++
-		if err == nil {
-			ok++
-			marks += "+"
-			colo = out
-		} else {
-			marks += "-"
-		}
-		if hs == "нет" && handshake(dev) {
-			hs = "~" + time.Since(begin).Round(time.Second).String()
-		}
-		time.Sleep(time.Until(t.Add(3 * time.Second)))
+		time.Sleep(50 * time.Millisecond)
 	}
-	fmt.Printf("::notice title=share %s::начал %s, рукопожатие %s, запросы %d/%d %s | %s\n", os.Getenv("N"), begin.UTC().Format("15:04:05"), hs, ok, all, marks, colo)
-	return true
+	return "НЕТ"
 }
 
 func handshake(dev *device.Device) bool {
@@ -182,13 +127,32 @@ func handshake(dev *device.Device) bool {
 		!strings.Contains(state, "last_handshake_time_sec=0\n")
 }
 
+func sub(pairs ...string) func(string) string {
+	return func(s string) string {
+		for i := 0; i < len(pairs); i += 2 {
+			s = regexp.MustCompile("(?m)^"+pairs[i]+"=.*$").ReplaceAllString(s, pairs[i]+"="+pairs[i+1])
+		}
+		return s
+	}
+}
+
 func main() {
-	files := []string{filepath.Join(os.Args[1], "global.conf")}
-	ok := len(files) > 0
-	for _, f := range files {
-		ok = check(f) && ok
+	path := filepath.Join(os.Args[1], "global.conf")
+	same := sub()
+	var out []string
+	for _, v := range []struct {
+		name string
+		edit func(string) string
+	}{
+		{"как есть", same}, {"как есть 2", same}, {"jc10", sub("jc", "10")}, {"jc4 без i1", func(s string) string {
+			return regexp.MustCompile("(?m)^i1=.*\n").ReplaceAllString(sub("jc", "4")(s), "")
+		}},
+		{"порт 2408", sub("endpoint", "162.159.192.140:2408")}, {"порт 500", sub("endpoint", "162.159.192.140:500")},
+		{"порт 1701", sub("endpoint", "162.159.192.140:1701")}, {"162.159.195.10:4500", sub("endpoint", "162.159.195.10:4500")},
+		{"188.114.97.10:4500", sub("endpoint", "188.114.97.10:4500")}, {"188.114.97.10:2408 jc10", sub("endpoint", "188.114.97.10:2408", "jc", "10")},
+		{"как есть 3", same},
+	} {
+		out = append(out, v.name+": "+try(path, v.edit))
 	}
-	if !ok {
-		os.Exit(1)
-	}
+	fmt.Printf("::notice title=variants %s::%s\n", os.Getenv("N"), strings.Join(out, " | "))
 }
