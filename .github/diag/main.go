@@ -18,6 +18,7 @@ import (
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
+	"github.com/amnezia-vpn/amneziawg-go/v3/tun"
 	"github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 )
 
@@ -104,11 +105,12 @@ func check(path string) bool {
 	if err != nil {
 		return fail("конфиг", err)
 	}
-	tun, stack, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
+	tunnel, stack, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
 	if err != nil {
 		return fail("tun", err)
 	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, name+" "))
+	log := &sniffer{Device: tunnel}
+	dev := device.NewDevice(log, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, name+" "))
 	defer dev.Close()
 	if err := dev.IpcSet(c.uapi.String()); err != nil {
 		return fail("параметры AmneziaWG", err)
@@ -170,8 +172,33 @@ func check(path string) bool {
 	}
 	get("agent", "tcp4", "10.2.0.1:65432", "")
 	res = append(res, stat("end"))
+	fmt.Printf("::notice title=packets %s::%s\n", name, strings.Join(log.lines, " ; "))
 	fmt.Printf("::notice title=diag %s %s::%s\n", name, os.Getenv("TAG"), strings.Join(res, " | "))
 	return true
+}
+
+type sniffer struct {
+	tun.Device
+	lines []string
+}
+
+func (s *sniffer) Write(bufs [][]byte, offset int) (int, error) {
+	for _, b := range bufs {
+		p := b[offset:]
+		if len(p) >= 28 && p[0]>>4 == 4 && len(s.lines) < 40 {
+			h := int(p[0]&15) * 4
+			l := fmt.Sprintf("%d.%d.%d.%d p%d len%d", p[12], p[13], p[14], p[15], p[9], len(p))
+			if p[9] == 6 {
+				l += fmt.Sprintf(" sport%d flags%02x", int(p[h])<<8|int(p[h+1]), p[h+13])
+			} else {
+				l += fmt.Sprintf(" % x", p[h:min(len(p), h+12)])
+			}
+			s.lines = append(s.lines, l)
+		} else if len(p) >= 48 && p[0]>>4 == 6 && len(s.lines) < 40 {
+			s.lines = append(s.lines, fmt.Sprintf("v6 nh%d len%d % x", p[6], len(p), p[40:48]))
+		}
+	}
+	return s.Device.Write(bufs, offset)
 }
 
 func handshake(dev *device.Device) bool {

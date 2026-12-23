@@ -43,7 +43,14 @@ suspend fun checkInternet(network: Network): ExitPoint? {
     return withTimeoutOrNull(8_000) { found.await() }.also { requests.cancel() }
 }
 
-private fun requestExitPoint(network: Network) = open(network, "https://www.cloudflare.com/cdn-cgi/trace") {
+private fun requestExitPoint(network: Network): ExitPoint? {
+    val exit = requestTrace(network, "www.cloudflare.com") ?: return null
+    if (':' !in exit.ip) return exit
+    // По IPv4 адрес короче и привычнее. Соединение уже проверено, так что неудача здесь не страшна
+    return runCatching { requestTrace(network, "1.1.1.1") }.getOrNull() ?: exit
+}
+
+private fun requestTrace(network: Network, host: String) = open(network, "https://$host/cdn-cgi/trace") {
     val fields = inputStream.bufferedReader().readLines()
         .associate { it.substringBefore('=') to it.substringAfter('=', "") }
     fields["ip"]?.let { ExitPoint(it, fields["loc"].orEmpty()) }
