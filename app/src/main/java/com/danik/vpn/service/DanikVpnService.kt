@@ -161,27 +161,32 @@ class DanikVpnService : VpnService() {
         }
     }
 
-    private suspend fun keepConnected(chosen: Server) {
-        var next = chosen
+    private suspend fun keepConnected(wanted: Server) {
+        var current = dial(wanted, wanted, Phase.Connecting) ?: return finish(Failure.NoAnswer)
         while (true) {
-            next = dial(next) ?: return finish(Failure.NoAnswer)
             watch()
+            // VPN уже работал, поэтому сам он больше не выключается: туннель остаётся на месте и держит
+            // трафик внутри, пока связь не вернётся или человек не нажмёт «Отключить»
+            var next = dial(wanted, current, Phase.Lost)
+            while (next == null) {
+                delay(REDIAL_PAUSE)
+                next = dial(wanted, current, Phase.Lost)
+            }
+            current = next
         }
     }
 
-    /** Пробует выбранный сервер, затем остальные, если это разрешено в настройках. */
-    private suspend fun dial(chosen: Server): Server? {
+    /** Пробует сервер [first], затем остальные, если это разрешено в настройках. */
+    private suspend fun dial(wanted: Server, first: Server, phase: Phase): Server? {
         val queue = if (app.prefs.state.value.failover) {
-            listOf(chosen) + app.servers.filter { it.id != chosen.id }
+            listOf(first) + app.servers.filter { it.id != first.id }
         } else {
-            listOf(chosen)
+            listOf(first)
         }
         val silent = mutableSetOf<String>()
         for (server in queue) {
-            show(Status(Phase.Connecting, server.id, silent = silent.toSet()))
-            waitForNetwork()
-            raise(server)
-            val answered = waitForHandshake()
+            show(Status(phase, server.id, silent = silent.toSet()))
+            val answered = raiseUntilAnswered(server)
             val exit = if (answered) passTraffic() else null
             // Если перейти некуда, остаёмся на выбранном сервере: связь с ним есть, а о проблеме скажет экран
             if (exit != null || answered && queue.size == 1) {
@@ -191,7 +196,7 @@ class DanikVpnService : VpnService() {
                         server = server.id,
                         since = System.currentTimeMillis(),
                         exit = exit,
-                        switchedFrom = chosen.id.takeIf { it != server.id },
+                        switchedFrom = wanted.id.takeIf { it != server.id },
                         silent = silent.toSet(),
                     ),
                 )
@@ -203,6 +208,17 @@ class DanikVpnService : VpnService() {
         return null
     }
 
+    /**
+     * У WARP примерно каждое пятое соединение не попадает на живой узел, и сколько ни повторяй
+     * рукопожатие, с того же порта ответа не будет. Поэтому не ждём долго, а поднимаем туннель заново:
+     * порт меняется, и следующая попытка обычно проходит за доли секунды.
+     */
+    private suspend fun raiseUntilAnswered(server: Server): Boolean = HANDSHAKE_TIMEOUTS.any { timeout ->
+        waitForNetwork()
+        raise(server)
+        waitForHandshake(timeout)
+    }
+
     private suspend fun waitForNetwork() {
         if (online.value) return
         val before = Vpn.state.value
@@ -211,9 +227,9 @@ class DanikVpnService : VpnService() {
         show(before)
     }
 
-    private suspend fun waitForHandshake(): Boolean {
+    private suspend fun waitForHandshake(timeout: Long): Boolean {
         while (true) {
-            val answered = withTimeoutOrNull(HANDSHAKE_TIMEOUT) {
+            val answered = withTimeoutOrNull(timeout) {
                 while (counters().handshake == 0L) delay(150)
                 true
             }
@@ -244,6 +260,8 @@ class DanikVpnService : VpnService() {
         var last = counters()
         var lastAt = SystemClock.elapsedRealtime()
         var lostSince = 0L
+        var heard = last
+        var unansweredSince = 0L
         while (true) {
             val visible = Vpn.screenVisible.value
             withTimeoutOrNull(if (visible) 1_000 else 20_000) { Vpn.screenVisible.first { it != visible } }
@@ -256,6 +274,16 @@ class DanikVpnService : VpnService() {
             val age = System.currentTimeMillis() / 1000 - now.handshake
             if (age < 165) lostSince = 0L else if (lostSince == 0L) lostSince = SystemClock.uptimeMillis()
             val lostFor = if (lostSince == 0L) 0 else SystemClock.uptimeMillis() - lostSince
+
+            // После смены сети соединение может попасть на мёртвый узел: мы шлём, а в ответ тишина.
+            // Keepalive не в счёт, на него сервер не отвечает, и за две минуты набегает меньше 200 байт
+            if (now.received != heard.received || !online.value) {
+                heard = now
+                unansweredSince = 0L
+            } else if (unansweredSince == 0L && now.sent - heard.sent > 300) {
+                unansweredSince = SystemClock.uptimeMillis()
+            }
+            if (unansweredSince != 0L && SystemClock.uptimeMillis() - unansweredSince > SILENCE_LIMIT) return
 
             val before = Vpn.state.value
             val after = before.copy(
@@ -371,7 +399,9 @@ class DanikVpnService : VpnService() {
         const val SERVER = "server"
 
         private const val TAG = "DanikVPN"
-        private const val HANDSHAKE_TIMEOUT = 12_000L
+        private val HANDSHAKE_TIMEOUTS = listOf(4_000L, 5_000L, 8_000L)
+        private const val SILENCE_LIMIT = 12_000L
+        private const val REDIAL_PAUSE = 10_000L
         private const val ROUTE_TIMEOUT = 10_000L
 
         var running: DanikVpnService? = null

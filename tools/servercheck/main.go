@@ -137,36 +137,54 @@ func check(path string) bool {
 	if err != nil {
 		return fail("конфиг", err)
 	}
+	// У WARP часть соединений не доходит до живого узла, помогает только новый порт
+	for attempt := 1; attempt <= 4; attempt++ {
+		dev, stack, took, err := dial(c, name)
+		if err != nil {
+			return fail("запуск", err)
+		}
+		if took == 0 {
+			dev.Close()
+			continue
+		}
+		defer dev.Close()
+		v4, err := trace(stack, "tcp4")
+		if err != nil {
+			return fail("на связи, но сайты через него не открываются", err)
+		}
+		v6, err := trace(stack, "tcp6")
+		if err != nil {
+			v6 = "нет (" + err.Error() + ")"
+		}
+		fmt.Printf("::notice title=Сервер %s работает::попытка %d, рукопожатие %s | IPv4: %s | IPv6: %s\n", name, attempt, took.Round(time.Millisecond), v4, v6)
+		return true
+	}
+	return fail("рукопожатие", fmt.Errorf("сервер не ответил за 4 попытки"))
+}
+
+// dial поднимает туннель и ждёт рукопожатия 6 секунд. Время 0 значит, что ответа не было.
+func dial(c *config, name string) (*device.Device, *netstack.Net, time.Duration, error) {
 	tun, stack, err := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
 	if err != nil {
-		return fail("tun", err)
+		return nil, nil, 0, err
 	}
 	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, name+" "))
-	defer dev.Close()
 	if err := dev.IpcSet(c.uapi.String()); err != nil {
-		return fail("параметры AmneziaWG", err)
+		dev.Close()
+		return nil, nil, 0, err
 	}
 	if err := dev.Up(); err != nil {
-		return fail("запуск", err)
+		dev.Close()
+		return nil, nil, 0, err
 	}
 	start := time.Now()
-	for !handshake(dev) {
-		if time.Since(start) > 25*time.Second {
-			return fail("рукопожатие", fmt.Errorf("сервер не ответил за 25 секунд"))
+	for time.Since(start) < 6*time.Second {
+		if handshake(dev) {
+			return dev, stack, time.Since(start), nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
-	took := time.Since(start).Round(time.Millisecond)
-	v4, err := trace(stack, "tcp4")
-	if err != nil {
-		return fail("интернет через IPv4", err)
-	}
-	v6, err := trace(stack, "tcp6")
-	if err != nil {
-		v6 = "нет (" + err.Error() + ")"
-	}
-	fmt.Printf("::notice title=Сервер %s работает::рукопожатие %s | IPv4: %s | IPv6: %s\n", name, took, v4, v6)
-	return true
+	return dev, stack, 0, nil
 }
 
 func handshake(dev *device.Device) bool {
