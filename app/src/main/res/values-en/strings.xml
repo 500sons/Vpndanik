@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Danik VPN</string>
+    <string name="lang">en</string>
+
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="cancel">Cancel</string>
+    <string name="back">Back</string>
+    <string name="settings">Settings</string>
+
+    <string name="state_off">Not connected</string>
+    <string name="state_off_hint">Websites can see your real address</string>
+    <string name="state_connecting">Connecting…</string>
+    <string name="state_on">Protected</string>
+    <string name="state_lost">Connection lost</string>
+    <string name="state_lost_hint">Reconnecting</string>
+    <string name="state_no_network">No internet</string>
+    <string name="state_no_network_hint">We will connect as soon as it is back</string>
+    <string name="server_line">Server: %1$s</string>
+    <string name="switched">%1$s is not responding, using %2$s</string>
+    <string name="exit_line">Websites see %1$s</string>
+    <string name="exit_line_country">%1$s, %2$s</string>
+    <string name="download">Download</string>
+    <string name="upload">Upload</string>
+
+    <string name="servers">Server</string>
+    <string name="server_silent">Not responding</string>
+
+    <string name="failure_title">VPN is not connected</string>
+    <string name="failure_no_answer">The server did not respond. Check your internet or pick another server.</string>
+    <string name="failure_revoked">The system or another VPN app turned the VPN off.</string>
+    <string name="failure_system">Android could not start the VPN. Try again.</string>
+    <string name="failure_denied">The VPN needs this permission. If no dialog appeared, turn off Always-on VPN in the other app.</string>
+
+    <string name="group_connection">Connection</string>
+    <string name="on_launch">Connect on launch</string>
+    <string name="on_launch_hint">As soon as you open the app</string>
+    <string name="on_boot">Connect when the phone starts</string>
+    <string name="on_boot_hint">No action needed</string>
+    <string name="failover">Backup server</string>
+    <string name="failover_hint">Switch if the chosen one does not respond</string>
+    <string name="kill_switch">Block internet without VPN</string>
+    <string name="kill_switch_hint">In Android settings: tap the gear next to Danik VPN</string>
+
+    <string name="group_traffic">Traffic</string>
+    <string name="apps">Apps</string>
+    <string name="apps_all">All apps use the VPN</string>
+    <string name="apps_except">Bypassing the VPN: %1$d</string>
+    <string name="apps_only">Only selected: %1$d</string>
+    <string name="dns">DNS</string>
+    <string name="dns_server">Server default</string>
+    <string name="dns_adguard">AdGuard, blocks ads</string>
+    <string name="local_network">Direct access to home network</string>
+    <string name="local_network_hint">Printer, TV and router stay reachable while the VPN is on</string>
+
+    <string name="group_look">Appearance</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_system">System</string>
+
+    <string name="about">Danik VPN %1$s</string>
+    <string name="about_engine">AmneziaWG protocol, engine %1$s</string>
+    <string name="about_license">AmneziaWG engine: Apache 2.0 and MIT licenses. Onest and Unbounded fonts: SIL OFL 1.1. Lucide icons: ISC.</string>
+
+    <string name="mode_all">All</string>
+    <string name="mode_except">Except</string>
+    <string name="mode_only">Only</string>
+    <string name="mode_all_hint">Every app goes through the VPN.</string>
+    <string name="mode_except_hint">Selected apps bypass the VPN. Handy for banking apps.</string>
+    <string name="mode_only_hint">Only selected apps go through the VPN.</string>
+    <string name="mode_only_empty">Select at least one app. Until then every app uses the VPN.</string>
+    <string name="search_apps">Find an app</string>
+    <string name="search_empty">Nothing found</string>
+
+    <string name="channel_status">VPN status</string>
+    <string name="channel_failures">Connection errors</string>
+
+    <string name="rate_kb">KB/s</string>
+    <string name="rate_mb">MB/s</string>
+</resources>

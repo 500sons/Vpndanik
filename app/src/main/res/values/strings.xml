@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Danik VPN</string>
+    <string name="lang">ru</string>
+
+    <string name="connect">Подключить</string>
+    <string name="disconnect">Отключить</string>
+    <string name="cancel">Отмена</string>
+    <string name="back">Назад</string>
+    <string name="settings">Настройки</string>
+
+    <string name="state_off">Не подключено</string>
+    <string name="state_off_hint">Сайты видят твой настоящий адрес</string>
+    <string name="state_connecting">Подключаемся…</string>
+    <string name="state_on">Защищено</string>
+    <string name="state_lost">Нет связи</string>
+    <string name="state_lost_hint">Восстанавливаем соединение</string>
+    <string name="state_no_network">Нет интернета</string>
+    <string name="state_no_network_hint">Подключимся, как только он появится</string>
+    <string name="server_line">Сервер: %1$s</string>
+    <string name="switched">%1$s не отвечает, работает %2$s</string>
+    <string name="exit_line">Сайты видят адрес %1$s</string>
+    <string name="exit_line_country">%1$s, %2$s</string>
+    <string name="download">Загрузка</string>
+    <string name="upload">Отдача</string>
+
+    <string name="servers">Сервер</string>
+    <string name="server_silent">Не отвечает</string>
+
+    <string name="failure_title">VPN не подключён</string>
+    <string name="failure_no_answer">Сервер не ответил. Проверь интернет или выбери другой сервер.</string>
+    <string name="failure_revoked">VPN выключила система или другое VPN-приложение.</string>
+    <string name="failure_system">Android не дал запустить VPN. Попробуй ещё раз.</string>
+    <string name="failure_denied">Без разрешения VPN не заработает. Если окно не появилось, выключи «Постоянную VPN» у другого приложения.</string>
+
+    <string name="group_connection">Подключение</string>
+    <string name="on_launch">Подключаться при входе</string>
+    <string name="on_launch_hint">Как только открываешь приложение</string>
+    <string name="on_boot">Подключаться после включения телефона</string>
+    <string name="on_boot_hint">Без твоего участия</string>
+    <string name="failover">Запасной сервер</string>
+    <string name="failover_hint">Если выбранный не отвечает, перейти на другой</string>
+    <string name="kill_switch">Запрет интернета без VPN</string>
+    <string name="kill_switch_hint">Включается в настройках Android: шестерёнка рядом с Danik VPN</string>
+
+    <string name="group_traffic">Трафик</string>
+    <string name="apps">Приложения</string>
+    <string name="apps_all">Все идут через VPN</string>
+    <string name="apps_except">Мимо VPN: %1$d</string>
+    <string name="apps_only">Только выбранные: %1$d</string>
+    <string name="dns">DNS</string>
+    <string name="dns_server">Как у сервера</string>
+    <string name="dns_adguard">AdGuard, режет рекламу</string>
+    <string name="local_network">Домашняя сеть напрямую</string>
+    <string name="local_network_hint">Принтер, телевизор и роутер доступны при включённом VPN</string>
+
+    <string name="group_look">Оформление</string>
+    <string name="theme_dark">Тёмное</string>
+    <string name="theme_light">Светлое</string>
+    <string name="theme_system">Как в системе</string>
+
+    <string name="about">Danik VPN %1$s</string>
+    <string name="about_engine">Протокол AmneziaWG, движок %1$s</string>
+    <string name="about_license">Движок AmneziaWG: лицензии Apache 2.0 и MIT. Шрифты Onest и Unbounded: SIL OFL 1.1. Значки Lucide: ISC.</string>
+
+    <string name="mode_all">Все</string>
+    <string name="mode_except">Кроме</string>
+    <string name="mode_only">Только</string>
+    <string name="mode_all_hint">Интернет всех приложений идёт через VPN.</string>
+    <string name="mode_except_hint">Отмеченные приложения идут мимо VPN. Пригодится для банков и госуслуг.</string>
+    <string name="mode_only_hint">Через VPN идут только отмеченные приложения.</string>
+    <string name="mode_only_empty">Отметь хотя бы одно приложение. Пока через VPN идут все.</string>
+    <string name="search_apps">Найти приложение</string>
+    <string name="search_empty">Ничего не нашлось</string>
+
+    <string name="channel_status">Состояние VPN</string>
+    <string name="channel_failures">Ошибки подключения</string>
+
+    <string name="rate_kb">КБ/с</string>
+    <string name="rate_mb">МБ/с</string>
+</resources>

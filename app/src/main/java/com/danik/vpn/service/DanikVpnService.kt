@@ -1,0 +1,318 @@
+package com.danik.vpn.service
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.app.ServiceCompat
+import com.danik.vpn.app
+import com.danik.vpn.core.AppsMode
+import com.danik.vpn.core.Failure
+import com.danik.vpn.core.Phase
+import com.danik.vpn.core.Server
+import com.danik.vpn.core.Status
+import com.danik.vpn.core.TunnelOptions
+import com.danik.vpn.core.Vpn
+import com.danik.vpn.core.planTunnel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.amnezia.awg.GoBackend
+
+/** Держит туннель AmneziaWG: подключает, следит за связью и при необходимости меняет сервер. */
+class DanikVpnService : VpnService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Все обращения к движку идут по очереди в одном потоке, поэтому handle не нуждается в блокировках. */
+    private val engine = Dispatchers.IO.limitedParallelism(1)
+    private var handle = -1
+
+    private var session: Job? = null
+    private var lastStart = 0
+
+    private val online = MutableStateFlow(true)
+    private val networks = mutableSetOf<Network>()
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = track { add(network) }
+        override fun onLost(network: Network) = track { remove(network) }
+
+        private fun track(change: MutableSet<Network>.() -> Unit) = synchronized(networks) {
+            networks.change()
+            online.value = networks.isNotEmpty()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        running = this
+        GoBackend.awgSetProtector { socket -> protect(socket) }
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        online.value = connectivity.allNetworks.any { network ->
+            val capabilities = connectivity.getNetworkCapabilities(network)
+            capabilities != null &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        connectivity.registerNetworkCallback(request, networkCallback)
+    }
+
+    /**
+     * Сюда приходят кнопка, плитка и автозапуск. Без действия нас поднимает сама система:
+     * в режиме «Постоянная VPN» или после того, как ей пришлось закрыть процесс.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStart = startId
+        if (intent?.action == DISCONNECT) {
+            disconnect()
+            return START_NOT_STICKY
+        }
+        val asked = intent?.getStringExtra(SERVER)
+        val server = app.servers.find { it.id == asked } ?: app.selectedServer
+        ServiceCompat.startForeground(
+            this,
+            Notifications.STATUS_ID,
+            Notifications.status(this, Status(Phase.Connecting, server?.id)),
+            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED else 0,
+        )
+        restart {
+            if (server == null) finish(Failure.System) else keepConnected(server)
+        }
+        return START_STICKY
+    }
+
+    fun disconnect() = restart { finish(null) }
+
+    override fun onRevoke() = restart { finish(Failure.Revoked) }
+
+    override fun onDestroy() {
+        if (running === this) running = null
+        scope.cancel()
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
+        // Обычно туннель к этому моменту уже закрыт. Это страховка на случай, если нас убирает система
+        CoroutineScope(engine).launch { lower() }
+        Vpn.state.update { if (it.active) Status(failure = Failure.System) else it }
+        super.onDestroy()
+    }
+
+    /** Новая задача начинается только после полной остановки предыдущей. */
+    private fun restart(block: suspend () -> Unit) {
+        val previous = session
+        session = scope.launch {
+            previous?.cancelAndJoin()
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Подключение прервано", e)
+                finish(Failure.System)
+            }
+        }
+    }
+
+    private suspend fun keepConnected(chosen: Server) {
+        var next = chosen
+        while (true) {
+            next = dial(next) ?: return finish(Failure.NoAnswer)
+            watch()
+        }
+    }
+
+    /** Пробует выбранный сервер, затем остальные, если это разрешено в настройках. */
+    private suspend fun dial(chosen: Server): Server? {
+        val queue = if (app.prefs.state.value.failover) {
+            listOf(chosen) + app.servers.filter { it.id != chosen.id }
+        } else {
+            listOf(chosen)
+        }
+        val silent = mutableSetOf<String>()
+        for (server in queue) {
+            show(Status(Phase.Connecting, server.id, silent = silent.toSet()))
+            waitForNetwork()
+            raise(server)
+            if (waitForHandshake()) {
+                show(
+                    Status(
+                        phase = Phase.On,
+                        server = server.id,
+                        since = System.currentTimeMillis(),
+                        switchedFrom = chosen.id.takeIf { it != server.id },
+                        silent = silent.toSet(),
+                    ),
+                )
+                return server
+            }
+            silent += server.id
+            Vpn.state.update { it.copy(silent = silent.toSet()) }
+        }
+        return null
+    }
+
+    private suspend fun waitForNetwork() {
+        if (online.value) return
+        val before = Vpn.state.value
+        show(before.copy(phase = Phase.NoNetwork))
+        online.first { it }
+        show(before)
+    }
+
+    private suspend fun waitForHandshake(): Boolean {
+        while (true) {
+            val answered = withTimeoutOrNull(HANDSHAKE_TIMEOUT) {
+                while (counters().handshake == 0L) delay(150)
+                true
+            }
+            if (answered == true) return true
+            // Если за это время пропал интернет, сервер не виноват: ждём сеть и пробуем ещё раз
+            if (online.value) return false
+            waitForNetwork()
+        }
+    }
+
+    /** Следит за живым туннелем. Возвращается, когда связь потеряна и сама не восстанавливается. */
+    private suspend fun watch() {
+        var last = counters()
+        var lastAt = SystemClock.elapsedRealtime()
+        var lostSince = 0L
+        while (true) {
+            val visible = Vpn.screenVisible.value
+            withTimeoutOrNull(if (visible) 1_000 else 20_000) { Vpn.screenVisible.first { it != visible } }
+            val now = counters()
+            val at = SystemClock.elapsedRealtime()
+            val seconds = (at - lastAt).coerceAtLeast(250) / 1000.0
+
+            // Рабочий туннель обновляет ключи каждые 2 минуты. uptimeMillis не считает сон телефона,
+            // поэтому после пробуждения у движка есть время восстановиться самому, не обрывая соединения
+            val age = System.currentTimeMillis() / 1000 - now.handshake
+            if (age < 150) lostSince = 0L else if (lostSince == 0L) lostSince = SystemClock.uptimeMillis()
+            val lostFor = if (lostSince == 0L) 0 else SystemClock.uptimeMillis() - lostSince
+
+            val before = Vpn.state.value
+            val after = before.copy(
+                phase = when {
+                    !online.value -> Phase.NoNetwork
+                    lostFor > 5_000 -> Phase.Lost
+                    else -> Phase.On
+                },
+                downloaded = now.received,
+                uploaded = now.sent,
+                downloadRate = ((now.received - last.received) / seconds).toLong().coerceAtLeast(0),
+                uploadRate = ((now.sent - last.sent) / seconds).toLong().coerceAtLeast(0),
+            )
+            if (after.phase != before.phase) show(after) else Vpn.state.value = after
+            last = now
+            lastAt = at
+            if (lostFor > 45_000 && online.value) return
+        }
+    }
+
+    private fun show(status: Status) {
+        Vpn.state.value = status
+        Notifications.update(this, status)
+    }
+
+    private suspend fun finish(failure: Failure?) {
+        withContext(engine) { lower() }
+        val before = Vpn.state.value
+        Vpn.state.value = Status(server = before.server, failure = failure, silent = before.silent)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (failure != null && !Vpn.screenVisible.value) Notifications.showFailure(this, failure)
+        // Если за это время пришёл новый запрос на подключение, номер уже другой и сервис останется
+        stopSelf(lastStart)
+    }
+
+    /** Поднимает туннель. Новый интерфейс сменяет старый без паузы, трафик не идёт мимо VPN. */
+    private suspend fun raise(server: Server) = withContext(engine) {
+        val options = app.prefs.state.value.tunnel
+        val plan = planTunnel(server.config(), options)
+        val builder = Builder()
+            .setSession("Danik VPN")
+            .setMtu(plan.mtu)
+            .setBlocking(true)
+            .setConfigureIntent(Notifications.openApp(this@DanikVpnService))
+        plan.addresses.forEach { builder.addAddress(it.address, it.mask) }
+        plan.dns.forEach { builder.addDnsServer(it) }
+        plan.routes.forEach { builder.addRoute(it.address, it.mask) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
+        chooseApps(builder, options)
+
+        val tun = builder.establish() ?: error("Нет разрешения на VPN")
+        lower()
+        handle = GoBackend.awgTurnOn("danik", tun.detachFd(), plan.engine)
+        check(handle >= 0) { "Движок не запустился: $handle" }
+    }
+
+    private fun lower() {
+        if (handle >= 0) GoBackend.awgTurnOff(handle)
+        handle = -1
+    }
+
+    private fun chooseApps(builder: Builder, options: TunnelOptions) {
+        val installed = options.apps.filter { name ->
+            try {
+                packageManager.getPackageInfo(name, 0)
+                name != packageName
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
+        if (installed.isEmpty()) return
+        when (options.appsMode) {
+            AppsMode.All -> Unit
+            AppsMode.Except -> installed.forEach { builder.addDisallowedApplication(it) }
+            AppsMode.Only -> (installed + packageName).forEach { builder.addAllowedApplication(it) }
+        }
+    }
+
+    private class Counters(val handshake: Long, val received: Long, val sent: Long)
+
+    private suspend fun counters() = withContext(engine) {
+        var handshake = 0L
+        var received = 0L
+        var sent = 0L
+        GoBackend.awgGetConfig(handle)?.lineSequence()?.forEach { line ->
+            val value = line.substringAfter('=', "")
+            when (line.substringBefore('=')) {
+                "last_handshake_time_sec" -> handshake = maxOf(handshake, value.toLongOrNull() ?: 0)
+                "rx_bytes" -> received += value.toLongOrNull() ?: 0
+                "tx_bytes" -> sent += value.toLongOrNull() ?: 0
+            }
+        }
+        Counters(handshake, received, sent)
+    }
+
+    companion object {
+        const val CONNECT = "com.danik.vpn.CONNECT"
+        const val DISCONNECT = "com.danik.vpn.DISCONNECT"
+        const val SERVER = "server"
+
+        private const val TAG = "DanikVPN"
+        private const val HANDSHAKE_TIMEOUT = 12_000L
+
+        var running: DanikVpnService? = null
+            private set
+    }
+}

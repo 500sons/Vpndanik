@@ -1,49 +1,23 @@
 name: probe
 on: push
+permissions:
+  contents: write
 jobs:
-  servers:
+  ui:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with: { go-version: '1.25', cache: false }
-      - run: |
-          pip3 install --quiet --break-system-packages cryptography
-          python3 tools/servers.py unpack "$RUNNER_TEMP/conf"
-          cd tools/servercheck
-          cat > multi.go <<'G'
-          package main
-          import ("fmt";"os";"strings";"sync";"time"
-            "github.com/amnezia-vpn/amneziawg-go/v3/conn"
-            "github.com/amnezia-vpn/amneziawg-go/v3/device"
-            "github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack")
-          func init() {
-            if len(os.Args) < 3 { return }
-            n := 4
-            var wg sync.WaitGroup
-            res := make([]string, n)
-            for i := 0; i < n; i++ {
-              wg.Add(1)
-              go func(i int) {
-                defer wg.Done()
-                c, _ := parse(os.Args[1]+"/global.conf")
-                t, st, _ := netstack.CreateNetTUN(c.addresses, c.dns, c.mtu)
-                d := device.NewDevice(t, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
-                defer d.Close()
-                d.IpcSet(c.uapi.String()); d.Up()
-                time.Sleep(2*time.Second)
-                end := time.Now().Add(60*time.Second)
-                ok, bad := 0, 0
-                for time.Now().Before(end) {
-                  if _, err := trace(st, "tcp4"); err == nil { ok++ } else { bad++ }
-                  time.Sleep(time.Second)
-                }
-                res[i] = fmt.Sprintf("#%d ok=%d bad=%d", i, ok, bad)
-              }(i)
-            }
-            wg.Wait()
-            fmt.Println("::notice title=multi::" + strings.Join(res, "; "))
-            os.Exit(0)
-          }
-          G
-          go run -mod=mod . "$RUNNER_TEMP/conf" multi 2>&1 | grep '^::'
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v6
+      - id: b
+        run: |
+          set -o pipefail
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace --console=plain 2>&1 | tee build.log
+      - if: always()
+        run: |
+          gzip -9c build.log | base64 -w0 > b64
+          jq -n --rawfile c b64 '{content:$c,encoding:"base64"}' > body.json
+          echo "::notice title=log::$(gh api repos/$GITHUB_REPOSITORY/git/blobs --input body.json --jq .sha)"
