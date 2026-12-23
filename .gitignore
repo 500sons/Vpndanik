@@ -1,0 +1,14 @@
+# Сборка
+.gradle/
+.kotlin/
+build/
+.cxx/
+local.properties
+captures/
+.idea/
+*.iml
+__pycache__/
+
+# Исходные конфиги с приватными ключами: в git попадает только зашифрованный app/src/main/assets/servers.bin
+vault/conf/
+*.conf

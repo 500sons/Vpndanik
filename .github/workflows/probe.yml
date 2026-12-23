@@ -1,0 +1,15 @@
+name: probe
+on: push
+jobs:
+  servers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version: '1.25', cache: false }
+      - run: |
+          pip3 install --quiet --break-system-packages cryptography
+          python3 tools/servers.py unpack "$RUNNER_TEMP/conf"
+          cd tools/servercheck
+          set -o pipefail
+          go run -mod=mod . "$RUNNER_TEMP/conf" 2>&1 | tee log || { tail -5 log | sed 's/^/::error::/'; exit 1; }

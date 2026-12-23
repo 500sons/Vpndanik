@@ -1,0 +1,14 @@
+[
+  {
+    "id": "global",
+    "icon": "globe",
+    "name": { "ru": "Глобальный", "en": "Global" },
+    "place": { "ru": "Ближайший узел", "en": "Nearest node" }
+  },
+  {
+    "id": "us",
+    "icon": "us",
+    "name": { "ru": "США", "en": "USA" },
+    "place": { "ru": "Соединённые Штаты", "en": "United States" }
+  }
+]
